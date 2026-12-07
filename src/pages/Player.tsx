@@ -138,7 +138,7 @@ export default function Player() {
               rolling={s.phase === "rolling" && s.status === "running"}
             />
             <p>
-              {s.dice.source === "physical" ? "主持人录入实体骰子" : "本队骰子"}{" "}
+              {s.dice.byHost ? s.dice.source === "online" ? "主持人代投骰子" : "主持人指定点数" : s.dice.source === "physical" ? "主持人录入实体骰子" : "本队骰子"}{" "}
               · {s.dice.value} 点
             </p>
           </div>

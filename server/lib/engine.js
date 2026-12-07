@@ -551,7 +551,10 @@ export function command(
   } else if (type === "reset") {
     hostOnly();
     requireThat(p.confirm === s.code, "请输入房间号确认重置");
+    const order = [...s.order];
     Object.assign(s, freshGame());
+    s.order = order;
+    s.currentTeam = order[0];
     for (const id of TEAM_ORDER) s.teams[id].representativeId = rosterRepresentative(s, id);
     s.undo = null;
     record(s, "reset", "主持人重置游戏，保留员工与题库");
@@ -599,19 +602,27 @@ export function command(
       `${current().name}投骰代表：${target.nickname}`,
       actor.playerId || "host",
     );
-  } else if (type === "roll" || type === "physicalDice") {
+  } else if (["roll", "physicalDice", "hostRoll", "hostDice"].includes(type)) {
+    const hostControlled = type === "hostRoll" || type === "hostDice";
+    if (hostControlled) {
+      hostOnly();
+      requireThat(p.team === s.currentTeam && p.turnId === s.turnId,
+        "回合已变化，请按当前队伍重新操作");
+    }
     running();
     requireThat(s.phase === "awaiting_dice", "本回合已投骰或尚未结束");
     requireThat(!current().finishOrder, "已冲线队伍不再投骰");
     let value;
-    if (type === "physicalDice") {
+    if (type === "physicalDice" || type === "hostDice") {
       hostOnly();
-      requireThat(s.currentTeam === "shanghai", "仅上海SSC使用实体骰子");
+      if (type === "physicalDice") requireThat(s.currentTeam === "shanghai", "仅上海SSC使用实体骰子");
       value = Number(p.value);
       requireThat(
         Number.isInteger(value) && value >= 1 && value <= 6,
         "骰子点数必须为1–6",
       );
+    } else if (type === "hostRoll") {
+      value = rng();
     } else {
       requireThat(
         !host &&
@@ -622,10 +633,13 @@ export function command(
       requireThat(s.currentTeam !== "shanghai", "上海SSC不能线上投骰");
       value = rng();
     }
-    checkpoint(s, type === "roll" ? "线上投骰" : "上海SSC实体骰子");
+    const online = type === "roll" || type === "hostRoll";
+    const label = type === "hostRoll" ? "主持人代投" : type === "hostDice" ? "主持人指定点数" : online ? "线上投骰" : "上海SSC实体骰子";
+    checkpoint(s, label);
     s.dice = {
       value,
-      source: type === "roll" ? "online" : "physical",
+      source: online ? "online" : "physical",
+      ...(hostControlled ? { byHost: true } : {}),
       at: now,
       playerId: actor.playerId || null,
     };
@@ -634,7 +648,7 @@ export function command(
     record(
       s,
       "dice",
-      `${current().name}${type === "roll" ? "线上" : "实体"}骰子：${value}点`,
+      `${current().name} · ${label}：${value}点`,
       actor.playerId || "host",
     );
   } else if (type === "cancelDice") {
@@ -719,7 +733,8 @@ export function command(
     );
     s.order = [...p.order];
     s.currentTeam = p.order[0];
-    record(s, "order", "主持人调整行动顺序");
+    s.undo = null;
+    record(s, "order", `主持人调整行动顺序：${s.order.map((id) => s.teams[id].name).join(" → ")}`);
   } else if (type === "useBuiltinBgm") {
     hostOnly();
     s.audio = { ...audioState(s), bgm: clone(BUILTIN_BGM), bgmEnabled: false };

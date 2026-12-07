@@ -38,11 +38,7 @@ export default function Host() {
     { state: s } = game,
     [tab, setTab] = useState<Tab>("control"),
     [qr, setQr] = useState(""),
-    [joinBase, setJoinBase] = useState(location.origin),
-    [newOrder, setNewOrder] = useState<TeamId[]>([]);
-  useEffect(() => {
-    if (s && newOrder.length === 0) setNewOrder(s.order);
-  }, [s, newOrder.length]);
+    [joinBase, setJoinBase] = useState(location.origin);
   useEffect(() => {
     if (!s) return;
     let active = true;
@@ -91,7 +87,7 @@ export default function Host() {
       alert("房间号不正确，游戏未重新开始。");
       return;
     }
-    if (confirm("再次确认：棋子将回到起点，本局答题和排名将清空。员工、题库和音频设置会保留，并返回等待开场。确定重新开始游戏？"))
+    if (confirm("再次确认：棋子将回到起点，本局答题和排名将清空。员工、题库、出场顺序和音频设置会保留，并返回等待开场。确定重新开始游戏？"))
       void game.cmd("reset", { confirm: s.code });
   };
   const exportFile = async (kind: string, name: string) => {
@@ -101,13 +97,6 @@ export default function Host() {
       game.setError((e as Error).message);
     }
   };
-  function moveOrder(index: number, delta: number) {
-    const next = [...newOrder],
-      target = index + delta;
-    if (target < 0 || target >= 5) return;
-    [next[index], next[target]] = [next[target], next[index]];
-    setNewOrder(next);
-  }
   return (
     <div className="host-app">
       <aside className="host-sidebar">
@@ -209,7 +198,7 @@ export default function Host() {
                     />
                     <span>
                       {s.dice.value} 点 ·{" "}
-                      {s.dice.source === "physical" ? "实体骰子" : "线上骰子"}
+                      {s.dice.byHost ? s.dice.source === "online" ? "主持人代投" : "主持人指定点数" : s.dice.source === "physical" ? "实体骰子" : "线上骰子"}
                     </span>
                   </div>
                 )}
@@ -281,29 +270,13 @@ export default function Host() {
                 </a>
               </section>
             </div>
+            <TurnOrderControl game={game} state={s} />
+            <HostDiceControl game={game} state={s} />
+            <details className="host-step-adjustment">
+              <summary>直接调整棋子所在格子（先暂停游戏）</summary>
+              <ManualControl game={game} state={s} />
+            </details>
             {s.settings.hostOnlyRepresentatives && <RepresentativeRoster game={game} state={s} />}
-            {team.id === "shanghai" &&
-              isRunning &&
-              s.phase === "awaiting_dice" && (
-                <section className="panel physical-control">
-                  <div>
-                    <div className="eyebrow">上海SSC · 实体大骰子</div>
-                    <h2>现场投掷后，点击实际点数</h2>
-                    <p>录入后自动移动；误录可在安全范围内撤销。</p>
-                  </div>
-                  <div className="physical-buttons">
-                    {[1, 2, 3, 4, 5, 6].map((value) => (
-                      <button
-                        key={value}
-                        disabled={disabled}
-                        onClick={() => void game.cmd("physicalDice", { value })}
-                      >
-                        {value}
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              )}
             {isRunning &&
               s.phase === "awaiting_dice" &&
               team.id !== "shanghai" && !s.settings.hostOnlyRepresentatives && (
@@ -457,42 +430,7 @@ export default function Host() {
         )}
         {tab === "players" && (
           <>
-            <section className="panel">
-              <h2>队伍行动顺序</h2>
-              <p className="muted">
-                开场前可调整，已冲线队伍在后续回合自动跳过。
-              </p>
-              <div className="order-editor">
-                {newOrder.map((id, i) => (
-                  <div key={id}>
-                    <b>
-                      {i + 1}. {s.teams[id].name}
-                    </b>
-                    <button
-                      aria-label={`${s.teams[id].name}前移`}
-                      disabled={i === 0 || s.status !== "waiting"}
-                      onClick={() => moveOrder(i, -1)}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      aria-label={`${s.teams[id].name}后移`}
-                      disabled={i === 4 || s.status !== "waiting"}
-                      onClick={() => moveOrder(i, 1)}
-                    >
-                      ↓
-                    </button>
-                  </div>
-                ))}
-              </div>
-              <button
-                className="primary"
-                disabled={disabled || s.status !== "waiting"}
-                onClick={() => void game.cmd("setOrder", { order: newOrder })}
-              >
-                保存行动顺序
-              </button>
-            </section>
+            <TurnOrderControl game={game} state={s} />
             <section className="panel">
               <div className="section-heading">
                 <h2>员工名单</h2>
@@ -618,7 +556,7 @@ export default function Host() {
         <section className="danger-zone host-restart-zone" aria-label="游戏重开设置">
           <div>
             <h3>重新开始本场游戏</h3>
-            <p>棋子回到起点，清空本局答题和排名；保留员工、题库和音频设置，返回等待开场。</p>
+            <p>棋子回到起点，清空本局答题和排名；保留员工、题库、出场顺序和音频设置，返回等待开场。</p>
           </div>
           <button className="danger" disabled={disabled} onClick={restartGame}>
             重新开始游戏
@@ -627,6 +565,55 @@ export default function Host() {
       </main>
     </div>
   );
+}
+function TurnOrderControl({ game, state: s }: { game: GameConnection; state: GameState }) {
+  const savedOrder = s.order.join(",");
+  const [draft, setDraft] = useState<TeamId[]>([...s.order]);
+  useEffect(() => setDraft(savedOrder.split(",") as TeamId[]), [savedOrder]);
+  const disabled = game.busy || !game.connected || s.status !== "waiting";
+  const dirty = draft.join(",") !== savedOrder;
+  function move(index: number, delta: number) {
+    const next = [...draft], target = index + delta;
+    if (target < 0 || target >= next.length) return;
+    [next[index], next[target]] = [next[target], next[index]];
+    setDraft(next);
+  }
+  return <section className="panel host-order-control" aria-label="五队出场顺序">
+    <div className="section-heading"><h2>五队出场顺序</h2><span className="muted">第1位 → 第5位</span></div>
+    <p className="muted">开场前用箭头调整五支队伍的先后，保存后再开始游戏。开始后顺序锁定；代表掉线可直接由主持人代投，无需跳过队伍。</p>
+    <div className="order-editor">
+      {draft.map((id, index) => <div key={id}>
+        <b>{index + 1}. {s.teams[id].name}</b>
+        <button type="button" aria-label={`${s.teams[id].name}前移`} disabled={disabled || index === 0} onClick={() => move(index, -1)}>↑</button>
+        <button type="button" aria-label={`${s.teams[id].name}后移`} disabled={disabled || index === 4} onClick={() => move(index, 1)}>↓</button>
+      </div>)}
+    </div>
+    {dirty && <p className="notice" role="status">顺序尚未保存，请先保存再开场。</p>}
+    <button className="primary" disabled={disabled || !dirty} onClick={() => void game.cmd("setOrder", { order: draft })}>保存行动顺序</button>
+    <p className="muted">当前已生效：{s.order.map((id) => s.teams[id].name).join(" → ")}。重新开始游戏会保留此顺序。</p>
+  </section>;
+}
+function HostDiceControl({ game, state: s }: { game: GameConnection; state: GameState }) {
+  const ready = !game.busy && game.connected && s.status === "running" && s.phase === "awaiting_dice";
+  return <section className="panel host-dice-control" aria-label="主持人代投与指定点数">
+    <div className="section-heading"><h2>主持人代投与指定点数</h2><span className="pill">当前：{s.teams[s.currentTeam].name}</span></div>
+    <p className="muted">五支队伍都支持主持人操作，无需代表在线。仅当前队伍等待投骰时可用；点一次即执行，不能重复投骰。</p>
+    <div className="host-dice-controls">
+      {s.order.map((id) => {
+        const team = s.teams[id], disabled = !ready || id !== s.currentTeam || !!team.finishOrder;
+        return <div key={id} className={id === s.currentTeam ? "current" : ""} style={{ "--team-color": team.color } as React.CSSProperties}>
+          <h3>{team.name}</h3>
+          <p>{team.finishOrder ? "已冲线" : id === s.currentTeam ? phaseNames[s.phase] : "等待本队回合"}</p>
+          <button className="primary" type="button" aria-label={`替${team.name}投骰`} disabled={disabled}
+            onClick={() => void game.cmd("hostRoll", { team: id, turnId: s.turnId })}>🎲 主持人代投</button>
+          <span className="muted">或直接指定本次点数</span>
+          <div className="host-dice-values">{[1, 2, 3, 4, 5, 6].map((value) => <button key={value} type="button" aria-label={`${team.name}指定${value}点`} disabled={disabled}
+            onClick={() => void game.cmd("hostDice", { team: id, turnId: s.turnId, value })}>{value}</button>)}</div>
+        </div>;
+      })}
+    </div>
+    <p className="muted">代投沿用活动骰子的概率；指定点数严格按所选1—6点移动，上海SSC也可录入现场实体骰子的结果。指定点数完成本队回合后，请点“下一队”。操作会记入记录，误操作可取消未生效投骰或安全撤销。</p>
+  </section>;
 }
 function RepresentativeRoster({ game, state: s }: { game: GameConnection; state: GameState }) {
   return <section className="panel">
@@ -1106,11 +1093,13 @@ function ManualControl({
   const [team, setTeam] = useState<TeamId>("east"),
     [position, setPosition] = useState(0),
     [reason, setReason] = useState("");
+  const safePhase = team !== s.currentTeam || ["awaiting_dice", "turn_complete"].includes(s.phase);
+  const canMove = ["waiting", "paused"].includes(s.status) || (s.status === "running" && s.phase === "turn_complete");
   return (
     <section className="panel">
       <h2>主持人应急修正</h2>
       <p className="muted">
-        请先暂停正在进行的回合。每次修正都记录原因，可在安全范围内撤销。
+        仅代表掉线时，可直接使用上方代投或指定点数。如需调整棋子位置，请先暂停，并填写原因；当前队伍的移动或答题须先完成或安全撤销。
       </p>
       <div className="form-row">
         <label>
@@ -1147,7 +1136,7 @@ function ManualControl({
       </div>
       <button
         className="secondary"
-        disabled={game.busy || !reason}
+        disabled={game.busy || !game.connected || !canMove || !safePhase || !!s.teams[team].finishOrder || !reason.trim() || !Number.isInteger(position) || position < 0 || position > 20}
         onClick={() => {
           if (
             confirm(
