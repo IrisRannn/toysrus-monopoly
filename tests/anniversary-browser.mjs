@@ -63,6 +63,55 @@ try {
     await p.locator(".experience-identity").filter({ hasText: nickname }).waitFor();
     return p;
   };
+  // Host fallback must work before anyone joins and across every team.
+  const teamIds = ["east", "central", "north", "west", "shanghai"];
+  const names = { east: "东区", central: "中南区", north: "北区", west: "西区", shanghai: "上海SSC" };
+  assert.equal(await host.getByRole("button", { name: /^替.+投骰$/ }).count(), 5);
+  await host.getByRole("button", { name: "北区前移", exact: true }).click();
+  await host.getByRole("button", { name: "北区前移", exact: true }).click();
+  await host.getByRole("button", { name: "保存行动顺序", exact: true }).click();
+  await waitText(host.locator(".host-order-control"), "当前已生效：北区");
+  await host.reload();
+  await host.locator(".host-app").waitFor();
+  assert.equal((await store.read(EVENT_ROOM_CODE)).order[0], "north");
+  await command("start");
+  await host.getByRole("button", { name: "替北区投骰", exact: true }).waitFor();
+  await host.locator(".host-dice-control").screenshot({ path: path.join(output, "host-dice-all-teams.png") });
+  await host.setViewportSize({ width: 390, height: 844 });
+  assert(await host.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await host.locator(".host-dice-control").screenshot({ path: path.join(output, "host-dice-mobile.png") });
+  await host.setViewportSize({ width: 1440, height: 1000 });
+  await host.getByRole("button", { name: "替北区投骰", exact: true }).click();
+  await waitText(host.locator(".host-dice"), "主持人代投");
+  assert.equal((await store.read(EVENT_ROOM_CODE)).dice.byHost, true);
+  for (const button of await host.getByRole("button", { name: /^替.+投骰$/ }).all()) assert.equal(await button.isEnabled(), false);
+  await command("reset", { confirm: EVENT_ROOM_CODE });
+  assert.equal((await store.read(EVENT_ROOM_CODE)).order[0], "north");
+  for (const id of teamIds) {
+    await command("setOrder", { order: [id, ...teamIds.filter(x => x !== id)] });
+    await command("start");
+    const button = host.getByRole("button", { name: `${names[id]}指定1点`, exact: true });
+    await button.click();
+    await waitText(host.locator(".host-dice"), "主持人指定点数");
+    assert.equal((await store.read(EVENT_ROOM_CODE)).dice.value, 1);
+    await command("reset", { confirm: EVENT_ROOM_CODE });
+  }
+  await command("setOrder", { order: teamIds });
+  await command("start");
+  await host.getByRole("button", { name: "Ⅱ 暂停", exact: true }).waitFor();
+  const intervention = host.locator(".host-step-adjustment");
+  await intervention.locator("summary").click();
+  await intervention.getByLabel("目标格子", { exact: true }).fill("10");
+  await intervention.getByLabel("修正原因", { exact: true }).fill("现场位置核对");
+  assert.equal(await intervention.getByRole("button", { name: "记录并执行修正", exact: true }).isEnabled(), false);
+  await command("pause");
+  host.once("dialog", dialog => dialog.accept());
+  await intervention.getByRole("button", { name: "记录并执行修正", exact: true }).click();
+  await waitText(host.locator(".current-turn .pill"), "10 / 20 格");
+  assert.equal((await store.read(EVENT_ROOM_CODE)).teams.east.position, 10);
+  await command("reset", { confirm: EVENT_ROOM_CODE });
+  console.log("PASS saved five-team order, offline host fallback, all-team literal dice entry, disabled repeat clicks and mobile controls");
+
   const east = await join("东区观众", "东区");
   const north = await join("北区观众", "北区");
   const first = await join("上海答题甲", "上海SSC");

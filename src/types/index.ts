@@ -90,7 +90,7 @@ export interface GameState {
   currentTeam: TeamId;
   order: TeamId[];
   teams: Record<TeamId, Team>;
-  dice: null | { value: number; source: string; at: number };
+  dice: null | { value: number; source: string; at: number; byHost?: boolean };
   diceProbabilities: number[];
   movement: null | {
     id?: string;
