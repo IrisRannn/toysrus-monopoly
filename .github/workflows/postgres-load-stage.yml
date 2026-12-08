@@ -62,6 +62,8 @@ jobs:
             minOnlineDuringGame: r.minOnlineDuringGame, completion: r.completion,
             failures: r.failures, hostAckMs: r.hostAckMs, hostDisconnects: r.hostDisconnects,
             cleanup: r.cleanup, browser: r.browser };
+          const summary = process.env.OUTPUT_DIR + '/k6-summary.json';
+          if (fs.existsSync(summary)) result.k6Metrics = JSON.parse(fs.readFileSync(summary, 'utf8')).metrics;
           console.log(JSON.stringify(result, null, 2));
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '```json\n' + JSON.stringify(result, null, 2) + '\n```\n');
           NODE
