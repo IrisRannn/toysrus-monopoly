@@ -84,6 +84,7 @@ test(
               { option: i < 4 ? "A" : i < 7 ? "B" : i < 9 ? "C" : "D" },
               now + 1,
             ),
+            { batch: true },
           ),
         ),
       );

@@ -93,6 +93,29 @@ function differences(s, before) {
   }
   return out;
 }
+async function writePostgresProjections(client, schema, next, previous, audits) {
+  const changes = differences(next, previous);
+  for (const table of projections) {
+    const rows = changes.filter(([name, , data]) => name === table && data !== null);
+    const deleted = changes.filter(([name, , data]) => name === table && data === null).map(([, id]) => id);
+    if (deleted.length)
+      await client.query(`DELETE FROM ${schema}.${table} WHERE room_code=$1 AND id=ANY($2::text[])`, [next.code, deleted]);
+    for (let offset = 0; offset < rows.length; offset += 100) {
+      const values = [];
+      const placeholders = rows.slice(offset, offset + 100).map(([, id, data]) => {
+        const fields = [id, next.code, encoded(data)];
+        if (table === "game_events") {
+          const audit = audits.get(data.id) || { before: auditState(previous), after: auditState(next) };
+          fields.push(encoded(audit.before), encoded(audit.after));
+        }
+        return `(${fields.map((value) => { values.push(value); return `$${values.length}`; }).join(",")})`;
+      });
+      const columns = table === "game_events" ? "id,room_code,data,before_state,after_state" : "id,room_code,data";
+      const conflict = table === "game_events" ? "DO NOTHING" : "DO UPDATE SET data=EXCLUDED.data";
+      await client.query(`INSERT INTO ${schema}.${table}(${columns}) VALUES ${placeholders.join(",")} ON CONFLICT(id) ${conflict}`, values);
+    }
+  }
+}
 export async function createStore({
   databaseUrl = process.env.DATABASE_URL,
   file = process.env.DATA_FILE || "data/game.sqlite",
@@ -130,6 +153,68 @@ export async function createStore({
       await pool.end();
       throw error;
     }
+    const pending = new Map();
+    let closing = false, closePromise;
+    const transaction = async (code, jobs) => {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        // Serialize both batched votes and ordinary commands across connections.
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`${schema}:${code}`]);
+        const { rows } = await client.query(`SELECT state FROM ${schema}.game_rooms WHERE code=$1 FOR UPDATE`, [code]);
+        const previous = rows[0] ? decoded(rows[0].state) : null;
+        let current = previous, changed = false;
+        const outcomes = [], audits = new Map();
+        for (const job of jobs) {
+          // A rejected command cannot leave partial edits in the next voter's state.
+          const candidate = current ? structuredClone(current) : null;
+          try {
+            const result = job.fn(candidate);
+            const next = result?.state ?? candidate;
+            if (next) {
+              next.version = (current?.version ?? 0) + 1;
+              const existing = new Set((current?.events || []).map((e) => e.id));
+              const before = auditState(current), after = auditState(next);
+              for (const event of next.events)
+                if (!existing.has(event.id)) audits.set(event.id, { before, after });
+              current = next;
+              changed = true;
+            }
+            outcomes.push({ ok: true, value: result?.value });
+          } catch (error) {
+            outcomes.push({ ok: false, error });
+          }
+        }
+        if (changed) {
+          await client.query(
+            `INSERT INTO ${schema}.game_rooms(code,version,state) VALUES($1,$2,$3) ON CONFLICT(code) DO UPDATE SET version=EXCLUDED.version,state=EXCLUDED.state`,
+            [code, current.version, encoded(current)],
+          );
+          await writePostgresProjections(client, schema, current, previous, audits);
+        }
+        await client.query("COMMIT");
+        // Every successful member sees the final durable snapshot. No member is
+        // acknowledged until the whole transaction (including audits) commits.
+        return outcomes.map((outcome) => ({ ...outcome, state: current }));
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    };
+    const flush = (code) => {
+      const batch = pending.get(code);
+      if (!batch) return;
+      pending.delete(code);
+      clearTimeout(batch.timer);
+      void queue(code, () => transaction(code, batch.jobs)).then(
+        (outcomes) => outcomes.forEach((outcome, i) => !outcome.ok
+          ? batch.jobs[i].reject(outcome.error)
+          : batch.jobs[i].resolve(outcome.value ?? outcome.state)),
+        (error) => batch.jobs.forEach((job) => job.reject(error)),
+      );
+    };
     return {
       kind: "postgresql",
       async read(code) {
@@ -144,64 +229,35 @@ export async function createStore({
           await pool.query(`SELECT code FROM ${schema}.game_rooms`)
         ).rows.map((x) => x.code);
       },
-      mutate(code, fn) {
-        return queue(code, async () => {
-          const client = await pool.connect();
-          try {
-            await client.query("BEGIN");
-            // Advisory lock also serializes creation of a not-yet-existing room.
-            await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
-              `${schema}:${code}`,
-            ]);
-            const { rows } = await client.query(
-              `SELECT state FROM ${schema}.game_rooms WHERE code=$1 FOR UPDATE`,
-              [code],
-            );
-            const previous = rows[0] ? decoded(rows[0].state) : null;
-            const state = previous ? structuredClone(previous) : null;
-            const result = fn(state);
-            const next = result?.state ?? state;
-            if (next) {
-              next.version = (previous?.version ?? 0) + 1;
-              await client.query(
-                `INSERT INTO ${schema}.game_rooms(code,version,state) VALUES($1,$2,$3) ON CONFLICT(code) DO UPDATE SET version=EXCLUDED.version,state=EXCLUDED.state`,
-                [code, next.version, encoded(next)],
-              );
-              for (const [table, id, row] of differences(next, previous)) {
-                if (row === null)
-                  await client.query(
-                    `DELETE FROM ${schema}.${table} WHERE id=$1 AND room_code=$2`,
-                    [id, code],
-                  );
-                else if (table === "game_events")
-                  await client.query(
-                    `INSERT INTO ${schema}.game_events(id,room_code,data,before_state,after_state) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING`,
-                    [
-                      id,
-                      code,
-                      encoded(row),
-                      encoded(auditState(previous)),
-                      encoded(auditState(next)),
-                    ],
-                  );
-                else
-                  await client.query(
-                    `INSERT INTO ${schema}.${table}(id,room_code,data) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET data=EXCLUDED.data`,
-                    [id, code, encoded(row)],
-                  );
-              }
-            }
-            await client.query("COMMIT");
-            return result?.value ?? next;
-          } catch (e) {
-            await client.query("ROLLBACK");
-            throw e;
-          } finally {
-            client.release();
+      mutate(code, fn, { batch = false } = {}) {
+        if (closing) return Promise.reject(new Error("数据库正在关闭"));
+        if (!batch) {
+          // Host actions and the deadline timer are barriers: all earlier votes
+          // enter the durable queue before close/reveal/pause/reset can run.
+          flush(code);
+          return queue(code, () => transaction(code, [{ fn }])).then(([outcome]) => {
+            if (!outcome.ok) throw outcome.error;
+            return outcome.value ?? outcome.state;
+          });
+        }
+        return new Promise((resolve, reject) => {
+          let group = pending.get(code);
+          if (!group) {
+            group = { jobs: [], timer: setTimeout(() => flush(code), 20) };
+            pending.set(code, group);
           }
+          group.jobs.push({ fn, resolve, reject });
+          if (group.jobs.length >= 64) flush(code);
         });
       },
-      close: () => pool.end(),
+      close() {
+        if (!closePromise) {
+          closing = true;
+          for (const code of pending.keys()) flush(code);
+          closePromise = Promise.allSettled([...queues.values()]).then(() => pool.end());
+        }
+        return closePromise;
+      },
     };
   }
   const SQL = await initSqlJs(),
