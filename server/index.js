@@ -364,7 +364,7 @@ export async function createApp(options = {}) {
         };
         command(s, { role: "player", playerId: id }, "join", req.body);
         return { state: s };
-      });
+      }, { batch: true });
       scheduleBroadcast(req.params.code);
       res.status(201).json({ token: credential, playerId: id });
     }),

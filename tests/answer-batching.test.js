@@ -2,7 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
+import { createApp } from "../server/index.js";
 import { createStore } from "../server/lib/store.js";
+import { authorize } from "../server/lib/auth.js";
 import { newRoom, command, publicState, GameError } from "../server/lib/engine.js";
 import { postgresSchemaSql } from "../server/lib/postgresMigration.js";
 const url = process.env.TEST_DATABASE_URL;
@@ -30,6 +32,41 @@ async function fixture(fn) {
   }
 }
 const vote = (id, option = "A") => (s) => command(s, { role: "player", playerId: id }, "answer", { option, ballotId: s.quiz.ballotId });
+
+test("concurrent HTTP joins return distinct committed credentials and reject invalid entries", { skip: !url }, async () => {
+  await fixture(async ({ pool, schema, store, initial }) => {
+    const app = await createApp({ store });
+    try {
+      await new Promise((resolve, reject) => {
+        app.server.once("error", reject);
+        app.server.listen(0, "127.0.0.1", resolve);
+      });
+      const endpoint = `http://127.0.0.1:${app.server.address().port}/api/rooms/${code}/players`;
+      const results = await Promise.all(Array.from({ length: 80 }, async (_, index) => {
+        const nickname = `入场测试${index}`;
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ team: index === 17 ? "invalid" : "east", nickname }),
+        });
+        assert.equal(response.status, index === 17 ? 400 : 201);
+        return { nickname, credentials: await response.json(), ok: response.ok };
+      }));
+      const stored = (await pool.query(`SELECT state FROM ${schema}.game_rooms WHERE code=$1`, [code])).rows[0].state;
+      assert.equal(Object.keys(stored.players).length, Object.keys(initial.players).length + 79);
+      assert.equal(stored.version, initial.version + 79);
+      assert.equal(stored.events.filter((entry) => entry.type === "join").length, 79);
+      const accepted = results.filter((entry) => entry.ok);
+      assert.equal(new Set(accepted.map((entry) => entry.credentials.token)).size, 79);
+      for (const { nickname, credentials } of accepted) {
+        assert.equal(authorize(stored, "player", credentials.token).playerId, credentials.playerId);
+        assert.equal(stored.players[credentials.playerId].nickname, nickname);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+});
 
 test("PostgreSQL batches votes durably, preserves individual audits and isolates a rejected callback", { skip: !url }, async () => {
   await fixture(async ({ schema, pool, store, initial }) => {
