@@ -111,11 +111,8 @@ export default function Board({
           scale = mates.length > 3 ? 0.82 : mates.length > 1 ? 0.86 : 1,
           gap = 6,
           dx = ((index % columns) - (rowSize - 1) / 2) * gap,
-          dy = (row - (rows - 1) / 2) * 11.5,
-          label =
-            mates.length > 1
-              ? team.name.replace("中南区", "中南").replace("上海SSC", "上海")
-              : team.name;
+          dy = (row - (rows - 1) / 2) * 11.5;
+        const label = mates.length > 1 ? team.name.replace("中南区", "中南") : team.name;
         return (
           <div
             key={team.id}
@@ -145,7 +142,11 @@ export default function Board({
             >
               {team.finishOrder ? "♛" : "★"}
             </span>
-            <span className="token-name">{label}</span>
+            <span className="token-name">
+              {team.id === "shanghai" && label === "上海SSC" ? (
+                <span className="token-name-wrap">上海<wbr />SSC</span>
+              ) : label}
+            </span>
             <span className="token-base" />
           </div>
         );

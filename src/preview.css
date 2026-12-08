@@ -43,7 +43,6 @@
 .experience-representative { margin: 0 0 5px; text-align: center; font-size: 11px; font-weight: 700; color: #a52b2a; }
 .experience-waiting { margin: 0; font-size: 11px; line-height: 1.5; color: #856852; }
 .experience-footer { display: flex; justify-content: space-between; gap: 4px; font-size: 10px; color: #876e60; padding-top: 3px; }
-.experience-footer a { text-decoration: underline; text-underline-offset: 2px; }
 .experience-finish { position: absolute; left: 20%; right: 20%; top: 38%; padding: 3cqw; background: #671c14ed; border: 1px solid #f5d08a; border-radius: 1cqw; text-align: center; font-size: 2.2cqw; }
 .experience-quiz-dialog { width: min(94vw, 780px); max-width: 94vw; max-height: 94vh; max-height: 94dvh; padding: 0; margin: auto; border: 1px solid #ecd8c3; border-radius: 14px; background: #fffaf4; color: #362824; overflow: auto; overscroll-behavior: contain; box-shadow: 0 12px 60px #210c0b66; }
 .experience-quiz-dialog::backdrop { background: #210c0ba6; }

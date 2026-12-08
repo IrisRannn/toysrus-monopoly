@@ -21,7 +21,7 @@ import Dice from "../components/Dice";
 import AudioControls from "../components/AudioControls";
 import RepresentativeSelector from "../components/RepresentativeSelector";
 import type { GameState, Question, Position, TeamId } from "../types";
-import { PREVIEW_ROOM_CODE, playerEntryPath } from "../../shared/siteSettings.js";
+import { PREVIEW_ROOM_CODE, PLAYER_ENTRY_PATH } from "../../shared/siteSettings.js";
 import { votePercentage } from "../../shared/votePercentages.js";
 import { PRIZE_SETTINGS } from "../../shared/prizeSettings.js";
 type Tab = "control" | "players" | "questions" | "events" | "prizes" | "board";
@@ -124,7 +124,7 @@ export default function Host() {
           <a target="_blank" rel="noreferrer" href={`/screen?room=${s.code}`}>
             ↗ 打开游戏大屏
           </a>
-          <a target="_blank" rel="noreferrer" href={`${playerEntryPath(s.code)}?room=${s.code}`}>
+          <a target="_blank" rel="noreferrer" href={`${PLAYER_ENTRY_PATH}?room=${s.code}`}>
             ↗ 打开玩家页面
           </a>
           <button onClick={game.logout}>退出主持人会话</button>
@@ -262,7 +262,7 @@ export default function Host() {
                 </label>
                 <small>现场请填写局域网 IP 或已部署的 HTTPS 域名。</small>
                 <a
-                  href={`${joinBase}${playerEntryPath(s.code)}?room=${s.code}`}
+                  href={`${joinBase}${PLAYER_ENTRY_PATH}?room=${s.code}`}
                   target="_blank"
                   rel="noreferrer"
                 >

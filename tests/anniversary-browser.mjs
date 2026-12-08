@@ -119,6 +119,12 @@ try {
   const screen = await page({ width: 1920, height: 1080 });
   await screen.goto(base + `/screen?room=${EVENT_ROOM_CODE}`);
   await screen.locator(".screen-app").waitFor();
+  const shanghaiToken = '.game-token[data-team="shanghai"] .token-name';
+  assert.equal(await screen.locator(shanghaiToken).textContent(), "上海SSC");
+  await first.goto(base + `/player-classic?room=${EVENT_ROOM_CODE}`);
+  await first.locator(".experience-identity").filter({ hasText: "上海答题甲" }).waitFor();
+  assert.equal(await first.locator(shanghaiToken).textContent(), "上海SSC");
+  assert.equal(await first.getByRole("link", { name: /简洁界面/ }).count(), 0);
   await command("start");
   await waitText(east.locator(".experience-turn"), "等待东区产生代表");
   assert.equal(await east.getByRole("button", { name: "🎲 投骰子", exact: true }).count(), 0);

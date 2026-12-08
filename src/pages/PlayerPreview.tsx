@@ -103,7 +103,7 @@ export default function PlayerPreview() {
           {fullscreenError && <p className="experience-waiting">{fullscreenError}</p>}
         </div>
         <ScreenAudio state={s} offset={game.offset} surface="player" />
-        <footer className="experience-footer"><span>{s.onlineCount}人在线</span><a href={`/player-classic?room=${s.code}`}>简洁界面 ↗</a></footer>
+        <footer className="experience-footer"><span>{s.onlineCount}人在线</span></footer>
       </aside>
       <dialog ref={dialog} className="experience-quiz-dialog" aria-label="记忆大考验窗口" onCancel={dismissQuiz}>
         <header><b>{current.name} · 记忆大考验</b><button aria-label="关闭答题窗口" onClick={dismissQuiz}>×</button></header>
