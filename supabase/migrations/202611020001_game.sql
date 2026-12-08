@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS public.players (
 CREATE TABLE IF NOT EXISTS public.questions (
  id text PRIMARY KEY, room_code text NOT NULL REFERENCES public.game_rooms(code) ON DELETE CASCADE,
  data jsonb NOT NULL,
- tile integer GENERATED ALWAYS AS ((data->>'tile')::integer) STORED CHECK(tile IN (4,8,12,15,16)),
+ tile integer GENERATED ALWAYS AS ((data->>'tile')::integer) STORED CHECK(tile IN (0,4,8,12,15,16)),
  question text GENERATED ALWAYS AS (data->>'text') STORED,
  correct_answer text GENERATED ALWAYS AS (data->>'answer') STORED CHECK(correct_answer IN ('A','B','C','D'))
 );

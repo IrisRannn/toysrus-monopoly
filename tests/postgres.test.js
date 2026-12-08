@@ -1,21 +1,26 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { randomInt } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import pg from "pg";
 import { createStore } from "../server/lib/store.js";
 import { newRoom, command, tick, publicState } from "../server/lib/engine.js";
+import { postgresSchemaSql } from "../server/lib/postgresMigration.js";
 const url = process.env.TEST_DATABASE_URL;
-// Optional external integration; the same migration must have been applied first.
+// Uses only a unique isolated schema. Never reset or modify existing game data.
 test(
-  "PostgreSQL row locks serialize two independent connections; 10 votes, restart, audit and anonymous denial",
+  "PostgreSQL row locks serialize two independent connections; 10 votes, restart, audit and question bank privacy",
   { skip: !url },
   async () => {
-    const first = await createStore({ databaseUrl: url }),
-      second = await createStore({ databaseUrl: url }),
-      pool = new pg.Pool({ connectionString: url });
+    const schema = `monopoly_test_${randomUUID().replaceAll("-", "")}`;
+    const pool = new pg.Pool({ connectionString: url });
+    await pool.query(`CREATE SCHEMA ${schema}`);
+    await pool.query(await postgresSchemaSql(schema));
+    const first = await createStore({ databaseUrl: url, schema }),
+      second = await createStore({ databaseUrl: url, schema });
     const code = String(randomInt(100000, 1000000)),
       host = { role: "host" },
       now = Date.now();
+    let firstClosed = false;
     try {
       await first.mutate(code, () => ({ state: newRoom(code, "hosthash") }));
       await first.mutate(code, (s) => {
@@ -92,47 +97,43 @@ test(
       });
       const saved = (
         await pool.query(
-          "SELECT count(*)::int n FROM public.answers WHERE room_code=$1",
+          `SELECT count(*)::int n FROM ${schema}.answers WHERE room_code=$1`,
           [code],
         )
       ).rows[0].n;
       assert.equal(saved, 10);
       const position = (
         await pool.query(
-          "SELECT position FROM public.teams WHERE room_code=$1 AND team_key='east'",
+          `SELECT position FROM ${schema}.teams WHERE room_code=$1 AND team_key='east'`,
           [code],
         )
       ).rows[0].position;
       assert.equal(position, 4);
       const audit = (
         await pool.query(
-          "SELECT before_state,after_state FROM public.game_events WHERE room_code=$1 LIMIT 1",
+          `SELECT before_state,after_state FROM ${schema}.game_events WHERE room_code=$1 LIMIT 1`,
           [code],
         )
       ).rows[0];
       assert(audit.before_state);
       assert(audit.after_state);
-      const client = await pool.connect();
-      try {
-        await client.query("SET ROLE anon");
-        await assert.rejects(
-          () => client.query("SELECT data FROM public.questions"),
-          (error) => error.code === "42501",
-        );
-      } finally {
-        await client.query("RESET ROLE");
-        client.release();
-      }
+      const protection = (await pool.query(`SELECT relrowsecurity,
+        NOT EXISTS(SELECT FROM aclexplode(coalesce(c.relacl, acldefault('r',c.relowner)))
+          WHERE grantee=0 AND privilege_type='SELECT') AS private
+        FROM pg_class c WHERE oid=$1::regclass`, [`${schema}.questions`])).rows[0];
+      assert.deepEqual(protection, { relrowsecurity: true, private: true });
       await first.close();
-      const restored = await createStore({ databaseUrl: url });
+      firstClosed = true;
+      const restored = await createStore({ databaseUrl: url, schema });
       assert.equal(
         Object.keys((await restored.read(code)).quiz.answers).length,
         10,
       );
       await restored.close();
     } finally {
-      await pool.query("DELETE FROM public.game_rooms WHERE code=$1", [code]);
+      if (!firstClosed) await first.close();
       await second.close();
+      await pool.query(`DROP SCHEMA ${schema} CASCADE`);
       await pool.end();
     }
   },

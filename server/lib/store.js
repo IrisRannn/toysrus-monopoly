@@ -3,6 +3,7 @@ import path from "node:path";
 import initSqlJs from "sql.js";
 import pg from "pg";
 import { GameError } from "./engine.js";
+import { databaseSchema, migrateSqliteToPostgres } from "./postgresMigration.js";
 const encoded = (x) => JSON.stringify(x);
 const decoded = (x) => (typeof x === "string" ? JSON.parse(x) : x);
 const projections = [
@@ -95,7 +96,12 @@ function differences(s, before) {
 export async function createStore({
   databaseUrl = process.env.DATABASE_URL,
   file = process.env.DATA_FILE || "data/game.sqlite",
+  schema = "public",
+  migrateSqlite = process.env.MIGRATE_SQLITE_TO_POSTGRES === "true",
 } = {}) {
+  databaseSchema(schema);
+  if (migrateSqlite && !databaseUrl)
+    throw new Error("迁移需要DATABASE_URL，未切换数据库");
   const queues = new Map();
   const queue = (code, fn) => {
     const previous = queues.get(code) || Promise.resolve();
@@ -109,20 +115,33 @@ export async function createStore({
     return next;
   };
   if (databaseUrl) {
-    const pool = new pg.Pool({ connectionString: databaseUrl, max: 8 });
-    await pool.query("SELECT code FROM public.game_rooms LIMIT 1");
+    const pool = new pg.Pool({
+      connectionString: databaseUrl, max: 8,
+      connectionTimeoutMillis: 10000, idleTimeoutMillis: 30000,
+    });
+    pool.on("error", (error) => console.error("PostgreSQL idle connection error:", error.code || "unknown"));
+    try {
+      if (migrateSqlite) {
+        const result = await migrateSqliteToPostgres({ pool, file, schema });
+        console.log("Storage migration:", JSON.stringify(result));
+      }
+      await pool.query(`SELECT code FROM ${schema}.game_rooms LIMIT 1`);
+    } catch (error) {
+      await pool.end();
+      throw error;
+    }
     return {
       kind: "postgresql",
       async read(code) {
         const { rows } = await pool.query(
-          "SELECT state FROM public.game_rooms WHERE code=$1",
+          `SELECT state FROM ${schema}.game_rooms WHERE code=$1`,
           [code],
         );
         return rows[0] ? decoded(rows[0].state) : null;
       },
       async codes() {
         return (
-          await pool.query("SELECT code FROM public.game_rooms")
+          await pool.query(`SELECT code FROM ${schema}.game_rooms`)
         ).rows.map((x) => x.code);
       },
       mutate(code, fn) {
@@ -132,10 +151,10 @@ export async function createStore({
             await client.query("BEGIN");
             // Advisory lock also serializes creation of a not-yet-existing room.
             await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
-              code,
+              `${schema}:${code}`,
             ]);
             const { rows } = await client.query(
-              "SELECT state FROM public.game_rooms WHERE code=$1 FOR UPDATE",
+              `SELECT state FROM ${schema}.game_rooms WHERE code=$1 FOR UPDATE`,
               [code],
             );
             const previous = rows[0] ? decoded(rows[0].state) : null;
@@ -145,18 +164,18 @@ export async function createStore({
             if (next) {
               next.version = (previous?.version ?? 0) + 1;
               await client.query(
-                "INSERT INTO public.game_rooms(code,version,state) VALUES($1,$2,$3) ON CONFLICT(code) DO UPDATE SET version=EXCLUDED.version,state=EXCLUDED.state",
+                `INSERT INTO ${schema}.game_rooms(code,version,state) VALUES($1,$2,$3) ON CONFLICT(code) DO UPDATE SET version=EXCLUDED.version,state=EXCLUDED.state`,
                 [code, next.version, encoded(next)],
               );
               for (const [table, id, row] of differences(next, previous)) {
                 if (row === null)
                   await client.query(
-                    `DELETE FROM public.${table} WHERE id=$1 AND room_code=$2`,
+                    `DELETE FROM ${schema}.${table} WHERE id=$1 AND room_code=$2`,
                     [id, code],
                   );
                 else if (table === "game_events")
                   await client.query(
-                    "INSERT INTO public.game_events(id,room_code,data,before_state,after_state) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING",
+                    `INSERT INTO ${schema}.game_events(id,room_code,data,before_state,after_state) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING`,
                     [
                       id,
                       code,
@@ -167,7 +186,7 @@ export async function createStore({
                   );
                 else
                   await client.query(
-                    `INSERT INTO public.${table}(id,room_code,data) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET data=EXCLUDED.data`,
+                    `INSERT INTO ${schema}.${table}(id,room_code,data) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET data=EXCLUDED.data`,
                     [id, code, encoded(row)],
                   );
               }
