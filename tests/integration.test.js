@@ -553,7 +553,8 @@ test("special event survives restart and unrelated joins, then moves once withou
     const completed = await waitState(screen, (s) => s.phase === "turn_complete");
     assert.equal(completed.quiz, null);
     assert.equal(completed.presentation, null);
-    assert.equal(completed.events.filter((e) => e.type === "tile_event").length, 1);
+    const persisted = await app.store.read(code);
+    assert.equal(persisted.events.filter((e) => e.type === "tile_event").length, 1);
     assert.equal((await app.store.read(code)).usedQuestions.length, 0);
   } finally {
     for (const socket of sockets) socket.disconnect();
