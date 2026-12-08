@@ -1,0 +1,17 @@
+name: Watch 1200 players play a complete game
+on:
+  pull_request:
+    types: [synchronize]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: toysrus-postgres-load-room-261219
+  cancel-in-progress: false
+jobs:
+  players-1200:
+    if: github.head_ref == 'loadtest/postgres-1200-20261208'
+    uses: ./.github/workflows/postgres-load-stage.yml
+    with:
+      players: 1200
+      ramp: 120

@@ -1,0 +1,82 @@
+name: Isolated PostgreSQL game load stage
+
+on:
+  workflow_call:
+    inputs:
+      players:
+        required: true
+        type: number
+      ramp:
+        required: true
+        type: number
+
+permissions:
+  contents: read
+
+jobs:
+  full-game:
+    name: ${{ inputs.players }} players — full game
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BASE_URL: https://toysrus-monopoly.onrender.com
+      ROOM_CODE: '261219'
+      PLAYERS: ${{ inputs.players }}
+      RAMP_SECONDS: ${{ inputs.ramp }}
+      ANSWER_SECONDS: '30'
+      MAX_SECONDS: '1000'
+      RESULT_HOLD_SECONDS: '60'
+      FIRST_QUIZ_TIE: 'true'
+      CLEANUP: 'true'
+      OUTPUT_DIR: artifacts/load-tests/postgres-${{ inputs.players }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci
+      - name: Install pinned k6 and one browser observer
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/tru-k6"
+          curl -fsSL --connect-timeout 15 --max-time 90 --retry 2 https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz -o "$RUNNER_TEMP/tru-k6/k6.tar.gz"
+          tar -xzf "$RUNNER_TEMP/tru-k6/k6.tar.gz" -C "$RUNNER_TEMP/tru-k6"
+          echo "K6_BIN=$RUNNER_TEMP/tru-k6/k6-v2.4.0-linux-amd64/k6" >> "$GITHUB_ENV"
+          npm install --prefix "$RUNNER_TEMP/tru-browser" --no-save --package-lock=false playwright
+          echo "PLAYWRIGHT_MODULE=$RUNNER_TEMP/tru-browser/node_modules/playwright/index.mjs" >> "$GITHUB_ENV"
+          echo "BROWSER_EXECUTABLE=$(command -v google-chrome)" >> "$GITHUB_ENV"
+      - name: Give spectators 75 seconds to open the big screen
+        run: |
+          echo 'Watch live at https://toysrus-monopoly.onrender.com/screen?room=261219'
+          sleep 75
+      - name: Run complete game with all players connected
+        run: node scripts/k6-full-game.mjs
+      - name: Publish measurements, including failed tests
+        if: always()
+        shell: bash
+        run: |
+          if test -f "$OUTPUT_DIR/report.json"; then
+            node scripts/k6-report.mjs "$OUTPUT_DIR"
+            node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const r = JSON.parse(fs.readFileSync(process.env.OUTPUT_DIR + '/report.json', 'utf8'));
+          const result = { players: r.players, passed: r.passed, maxOnline: r.maxOnlineObserved,
+            minOnlineDuringGame: r.minOnlineDuringGame, completion: r.completion,
+            failures: r.failures, hostAckMs: r.hostAckMs, hostDisconnects: r.hostDisconnects,
+            cleanup: r.cleanup, browser: r.browser };
+          const summary = process.env.OUTPUT_DIR + '/k6-summary.json';
+          if (fs.existsSync(summary)) result.k6Metrics = JSON.parse(fs.readFileSync(summary, 'utf8')).metrics;
+          console.log(JSON.stringify(result, null, 2));
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, '```json\n' + JSON.stringify(result, null, 2) + '\n```\n');
+          NODE
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: postgres-${{ inputs.players }}-results-${{ github.run_id }}
+          path: artifacts/load-tests/postgres-${{ inputs.players }}/
+          retention-days: 3
+          if-no-files-found: warn

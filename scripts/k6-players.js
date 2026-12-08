@@ -32,6 +32,11 @@ const sessionOK = new Rate("session_ok");
 const answersOK = new Rate("answer_ok");
 const loginTime = new Trend("socket_login_ms", true);
 const answerTime = new Trend("answer_ack_ms", true);
+const answerPhases = Object.fromEntries(Object.entries({
+  queueMs: "queue", poolMs: "pool", readMs: "read_lock", applyMs: "apply",
+  writeMs: "write", commitMs: "commit", afterCommitMs: "after_commit", serverMs: "server",
+}).map(([key, name]) => [key, new Trend(`answer_${name}_ms`, true)]));
+const answerOutsideServerTime = new Trend("answer_outside_handler_ms", true);
 const visibleTime = new Trend("answer_visible_ms", true);
 const onlinePlayers = new Trend("online_players");
 const drops = new Counter("unexpected_disconnects");
@@ -310,7 +315,13 @@ export default function (plan) {
         }
         answersOK.add(ack.ok === true);
         if (ack.ok) {
-          acceptedAnswers.add(1); answerTime.add(Date.now() - answer.sentAt);
+          const elapsed = Date.now() - answer.sentAt;
+          acceptedAnswers.add(1); answerTime.add(elapsed);
+          if (Number.isFinite(ack.timing?.serverMs)) {
+            for (const [key, metric] of Object.entries(answerPhases))
+              if (Number.isFinite(ack.timing[key])) metric.add(ack.timing[key]);
+            answerOutsideServerTime.add(Math.max(0, elapsed - ack.timing.serverMs));
+          }
           if (vu <= 5) console.log(`玩家${vu}（${teamNames[team]}）答案已被服务器接受。`);
         }
         else { bad = true; console.error(`玩家${vu}答案未被接受：${ack.error}`); }
