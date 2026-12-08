@@ -156,12 +156,16 @@ export async function createStore({
     const pending = new Map();
     let closing = false, closePromise;
     const transaction = async (code, jobs) => {
+      const measured = jobs.some((job) => job.timing);
+      const started = measured ? performance.now() : 0;
       const client = await pool.connect();
+      const connected = measured ? performance.now() : 0;
       try {
         await client.query("BEGIN");
         // Serialize both batched votes and ordinary commands across connections.
         await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`${schema}:${code}`]);
         const { rows } = await client.query(`SELECT state FROM ${schema}.game_rooms WHERE code=$1 FOR UPDATE`, [code]);
+        const loaded = measured ? performance.now() : 0;
         const previous = rows[0] ? decoded(rows[0].state) : null;
         let current = previous, changed = false;
         const outcomes = [], audits = new Map();
@@ -185,6 +189,7 @@ export async function createStore({
             outcomes.push({ ok: false, error });
           }
         }
+        const applied = measured ? performance.now() : 0;
         if (changed) {
           await client.query(
             `INSERT INTO ${schema}.game_rooms(code,version,state) VALUES($1,$2,$3) ON CONFLICT(code) DO UPDATE SET version=EXCLUDED.version,state=EXCLUDED.state`,
@@ -192,7 +197,24 @@ export async function createStore({
           );
           await writePostgresProjections(client, schema, current, previous, audits);
         }
+        const written = measured ? performance.now() : 0;
         await client.query("COMMIT");
+        if (measured) {
+          const committed = performance.now();
+          for (const { timing } of jobs) {
+            if (!timing) continue;
+            Object.assign(timing, {
+              batchSize: jobs.length,
+              queueMs: started - timing.received,
+              poolMs: connected - started,
+              readMs: loaded - connected,
+              applyMs: applied - loaded,
+              writeMs: written - applied,
+              commitMs: committed - written,
+              committed,
+            });
+          }
+        }
         // Every successful member sees the final durable snapshot. No member is
         // acknowledged until the whole transaction (including audits) commits.
         return outcomes.map((outcome) => ({ ...outcome, state: current }));
@@ -229,7 +251,7 @@ export async function createStore({
           await pool.query(`SELECT code FROM ${schema}.game_rooms`)
         ).rows.map((x) => x.code);
       },
-      mutate(code, fn, { batch = false } = {}) {
+      mutate(code, fn, { batch = false, timing } = {}) {
         if (closing) return Promise.reject(new Error("数据库正在关闭"));
         if (!batch) {
           // Host actions and the deadline timer are barriers: all earlier votes
@@ -246,7 +268,7 @@ export async function createStore({
             group = { jobs: [], timer: setTimeout(() => flush(code), 20) };
             pending.set(code, group);
           }
-          group.jobs.push({ fn, resolve, reject });
+          group.jobs.push({ fn, resolve, reject, timing });
           if (group.jobs.length >= 64) flush(code);
         });
       },

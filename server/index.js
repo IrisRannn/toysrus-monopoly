@@ -194,13 +194,14 @@ export async function createApp(options = {}) {
     type,
     payload,
     trustedPlayerId,
+    timing,
   ) => {
     const receivedAt = Date.now();
     const state = await store.mutate(code, (s) => {
       const actor = authorize(s, role, credential, trustedPlayerId);
       if (actor.role === "screen") throw new GameError("大屏为只读界面", 403);
       command(s, actor, type, payload, type === "answer" ? receivedAt : Date.now());
-    }, { batch: type === "answer" });
+    }, { batch: type === "answer", timing });
     scheduleBroadcast(code);
     return state;
   };
@@ -547,6 +548,9 @@ export async function createApp(options = {}) {
           limit("socket:" + socket.id, 180, 60000);
           if (type === "importQuestions")
             throw new GameError("请通过HTTP接口导入题库");
+          const timing = type === "answer" && socket.data.code === LEGACY_ROOM_CODE && store.kind === "postgresql"
+            ? { received: performance.now() }
+            : undefined;
           const state = await perform(
             socket.data.code,
             socket.data.actor.role,
@@ -554,6 +558,7 @@ export async function createApp(options = {}) {
             type,
             payload,
             socket.data.actor.playerId,
+            timing,
           );
           // Voters in one committed batch share the same state. Build team
           // counts and quiz totals once, then attach each voter's own answer.
@@ -569,7 +574,15 @@ export async function createApp(options = {}) {
           } else {
             sendSnapshot(socket, state, online(state.code));
           }
-          ack({ ok: true });
+          if (timing?.committed !== undefined) {
+            const { received, committed, ...phases } = timing;
+            const sent = performance.now();
+            ack({ ok: true, timing: {
+              ...phases,
+              afterCommitMs: sent - committed,
+              serverMs: sent - received,
+            } });
+          } else ack({ ok: true });
         } catch (e) {
           ack({
             ok: false,
