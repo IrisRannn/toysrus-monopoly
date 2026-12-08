@@ -1,27 +1,16 @@
-name: PostgreSQL 500 → 1200 player validation
-
+name: Watch 1200 players play a complete game
 on:
   pull_request:
-    types: [opened, synchronize]
+    types: [synchronize]
     branches: [main]
-  workflow_dispatch:
-
 permissions:
   contents: read
-
 concurrency:
   group: toysrus-postgres-load-room-261219
   cancel-in-progress: false
-
 jobs:
-  players-500:
-    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'loadtest/postgres-1200-20261208'
-    uses: ./.github/workflows/postgres-load-stage.yml
-    with:
-      players: 500
-      ramp: 60
   players-1200:
-    needs: players-500
+    if: github.head_ref == 'loadtest/postgres-1200-20261208'
     uses: ./.github/workflows/postgres-load-stage.yml
     with:
       players: 1200

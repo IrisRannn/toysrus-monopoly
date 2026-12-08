@@ -25,6 +25,7 @@ jobs:
       RAMP_SECONDS: ${{ inputs.ramp }}
       ANSWER_SECONDS: '30'
       MAX_SECONDS: '1000'
+      RESULT_HOLD_SECONDS: '60'
       FIRST_QUIZ_TIE: 'true'
       CLEANUP: 'true'
       OUTPUT_DIR: artifacts/load-tests/postgres-${{ inputs.players }}
@@ -47,6 +48,10 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/tru-browser" --no-save --package-lock=false playwright
           echo "PLAYWRIGHT_MODULE=$RUNNER_TEMP/tru-browser/node_modules/playwright/index.mjs" >> "$GITHUB_ENV"
           echo "BROWSER_EXECUTABLE=$(command -v google-chrome)" >> "$GITHUB_ENV"
+      - name: Give spectators 75 seconds to open the big screen
+        run: |
+          echo 'Watch live at https://toysrus-monopoly.onrender.com/screen?room=261219'
+          sleep 75
       - name: Run complete game with all players connected
         run: node scripts/k6-full-game.mjs
       - name: Publish measurements, including failed tests
