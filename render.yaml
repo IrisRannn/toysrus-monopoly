@@ -14,3 +14,10 @@ services:
       name: game-data
       mountPath: /opt/render/project/src/data
       sizeGB: 1
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: toysrus-monopoly-db-1gb
+          property: connectionString
+      - key: MIGRATE_SQLITE_TO_POSTGRES
+        value: "true"
