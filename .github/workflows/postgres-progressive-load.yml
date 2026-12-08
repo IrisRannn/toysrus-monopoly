@@ -1,4 +1,4 @@
-name: PostgreSQL 200 → 500 → 1200 player validation
+name: PostgreSQL 500 → 1200 player validation
 
 on:
   pull_request:
@@ -14,14 +14,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  players-200:
-    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'loadtest/postgres-1200-20261208'
-    uses: ./.github/workflows/postgres-load-stage.yml
-    with:
-      players: 200
-      ramp: 30
   players-500:
-    needs: players-200
+    if: github.event_name == 'workflow_dispatch' || github.head_ref == 'loadtest/postgres-1200-20261208'
     uses: ./.github/workflows/postgres-load-stage.yml
     with:
       players: 500

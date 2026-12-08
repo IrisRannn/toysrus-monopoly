@@ -89,6 +89,7 @@ export async function createApp(options = {}) {
         .map((sock) => sock.data.actor.playerId),
     );
   const presenceVersions = new Map();
+  const answerViews = new WeakMap();
   const pendingBroadcasts = new Map();
   const activeBroadcasts = new Set();
   let closing = false;
@@ -554,9 +555,20 @@ export async function createApp(options = {}) {
             payload,
             socket.data.actor.playerId,
           );
-          // Confirm the sender immediately after its durable transaction.
-          // Other clients receive one coalesced snapshot per short interval.
-          sendSnapshot(socket, state, online(state.code));
+          // Voters in one committed batch share the same state. Build team
+          // counts and quiz totals once, then attach each voter's own answer.
+          if (type === "answer") {
+            const presence = presenceVersions.get(state.code) || 0;
+            let view = answerViews.get(state);
+            if (!view || view.presence !== presence) {
+              const connected = online(state.code);
+              view = { presence, connected, shared: publicState(state, { role: "screen" }, connected) };
+              answerViews.set(state, view);
+            }
+            sendSnapshot(socket, state, view.connected, view.shared, null, presence);
+          } else {
+            sendSnapshot(socket, state, online(state.code));
+          }
           ack({ ok: true });
         } catch (e) {
           ack({
