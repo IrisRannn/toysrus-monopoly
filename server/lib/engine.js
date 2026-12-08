@@ -1055,7 +1055,9 @@ export function publicState(s, actor, online = new Set(), shared = null) {
         ? s.transitionAt
         : null,
     rankings: rankings(s.teams),
-    events: s.events.filter((e) => host || !e.private).slice(-100),
+    // Phones show three recent events and the screen shows one. Full history
+    // remains in storage and the host's log/export; don't resend it to every phone.
+    events: s.events.filter((e) => host || !e.private).slice(host ? -100 : -3),
     serverTime: Date.now(),
     pausedAt: s.pausedAt,
     onlineCount: online.size,

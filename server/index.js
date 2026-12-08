@@ -162,7 +162,7 @@ export async function createApp(options = {}) {
       setTimeout(() => {
         pendingBroadcasts.delete(code);
         trackUpdate(broadcast(code));
-      }, 40),
+      }, 200),
     );
   };
   const authHttp = async (req) => {
@@ -194,11 +194,12 @@ export async function createApp(options = {}) {
     payload,
     trustedPlayerId,
   ) => {
+    const receivedAt = Date.now();
     const state = await store.mutate(code, (s) => {
       const actor = authorize(s, role, credential, trustedPlayerId);
       if (actor.role === "screen") throw new GameError("大屏为只读界面", 403);
-      command(s, actor, type, payload);
-    });
+      command(s, actor, type, payload, type === "answer" ? receivedAt : Date.now());
+    }, { batch: type === "answer" });
     scheduleBroadcast(code);
     return state;
   };
