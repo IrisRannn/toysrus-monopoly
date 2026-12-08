@@ -170,7 +170,7 @@ export async function createStore({
         let current = previous, changed = false;
         const outcomes = [], audits = new Map();
         for (const job of jobs) {
-          // A rejected command cannot leave partial edits in the next voter's state.
+          // A rejected command cannot leave partial edits in the next request's state.
           const candidate = current ? structuredClone(current) : null;
           try {
             const result = job.fn(candidate);
@@ -254,7 +254,7 @@ export async function createStore({
       mutate(code, fn, { batch = false, timing } = {}) {
         if (closing) return Promise.reject(new Error("数据库正在关闭"));
         if (!batch) {
-          // Host actions and the deadline timer are barriers: all earlier votes
+          // Host actions and the deadline timer are barriers: all earlier batched requests
           // enter the durable queue before close/reveal/pause/reset can run.
           flush(code);
           return queue(code, () => transaction(code, [{ fn }])).then(([outcome]) => {
