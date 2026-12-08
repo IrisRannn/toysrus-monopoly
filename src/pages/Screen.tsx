@@ -10,7 +10,7 @@ import {
 import { phaseNames, TILES } from "../config";
 import Board from "../components/Board";
 import StageDice, { stageDiceVisible } from "../components/StageDice";
-import { playerEntryPath } from "../../shared/siteSettings.js";
+import { PLAYER_ENTRY_PATH } from "../../shared/siteSettings.js";
 import EventSpotlight from "../components/EventSpotlight";
 import ScreenAudio from "../components/ScreenAudio";
 import AnniversaryCelebration from "../components/AnniversaryCelebration";
@@ -89,7 +89,7 @@ export default function Screen() {
         </aside>
         <div className="screen-footer">
           <span>
-            手机加入 <b>{location.host}{playerEntryPath(s.code)}</b> · 输入房间号 <b>{s.code}</b>
+            手机加入 <b>{location.host}{PLAYER_ENTRY_PATH}</b> · 输入房间号 <b>{s.code}</b>
           </span>
           <span>{s.onlineCount} 人在线</span>
         </div>

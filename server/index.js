@@ -27,7 +27,7 @@ import {
 import { importQuestions, COLUMNS, safeCsv } from "./lib/import.js";
 import { audioState } from "../shared/audioSettings.js";
 import { BUILTIN_BGM } from "../shared/builtinBgm.js";
-import { EVENT_ROOM_CODE, LEGACY_ROOM_CODE, PREVIEW_ROOM_CODE, playerEntryPath } from "../shared/siteSettings.js";
+import { EVENT_ROOM_CODE, LEGACY_ROOM_CODE, PLAYER_ENTRY_PATH, PREVIEW_ROOM_CODE } from "../shared/siteSettings.js";
 import { saveBgm, bgmPath, MAX_BGM_BYTES } from "./lib/audioAssets.js";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export async function createApp(options = {}) {
@@ -414,7 +414,7 @@ export async function createApp(options = {}) {
       const base = process.env.PUBLIC_BASE_URL || req.query.base;
       let url;
       try {
-        url = new URL(playerEntryPath(req.params.code), String(base));
+        url = new URL(PLAYER_ENTRY_PATH, String(base));
         if (!["http:", "https:"].includes(url.protocol)) throw new Error();
       } catch {
         throw new GameError("请提供可供手机访问的完整站点地址");
