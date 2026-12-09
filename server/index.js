@@ -104,33 +104,31 @@ export async function createApp(options = {}) {
     hostView,
     presence = presenceVersions.get(s.code) || 0,
   ) => {
-    if (!socket.connected) return;
+    if (!socket.connected || socket.data.lastVersion > s.version ||
+        (socket.data.lastVersion === s.version && socket.data.lastPresence === presence)) return;
+    let actor;
     try {
-      const actor = authorize(
+      actor = authorize(
         s,
         socket.data.actor.role,
         socket.data.credential,
         socket.data.actor.playerId,
       );
-      if (
-        socket.data.lastVersion > s.version ||
-        (socket.data.lastVersion === s.version &&
-          socket.data.lastPresence === presence)
-      )
-        return;
-      const view =
-        actor.role === "host"
-          ? hostView || publicState(s, actor, connected)
-          : shared
-            ? publicState(s, actor, connected, shared)
-            : publicState(s, actor, connected);
-      socket.emit("state:update", view);
-      socket.data.lastVersion = s.version;
-      socket.data.lastPresence = presence;
-    } catch {
+    } catch (error) {
+      if (!(error instanceof GameError)) throw error;
       socket.emit("session:revoked");
       socket.disconnect(true);
+      return;
     }
+    const view =
+      actor.role === "host"
+        ? hostView || publicState(s, actor, connected)
+        : shared
+          ? publicState(s, actor, connected, shared)
+          : publicState(s, actor, connected);
+    socket.emit("state:update", view);
+    socket.data.lastVersion = s.version;
+    socket.data.lastPresence = presence;
   };
   const broadcast = async (code) => {
     const s = await store.read(code);
@@ -516,8 +514,10 @@ export async function createApp(options = {}) {
         role = "screen",
         token: credential,
       } = socket.handshake.auth;
-      const actor = authorize(await store.read(room), role, credential);
-      socket.data = { code: room, actor, credential };
+      const state = await store.read(room);
+      const actor = authorize(state, role, credential);
+      // A broadcast already reading an older roster may reach this new socket.
+      socket.data = { code: room, actor, credential, lastVersion: state.version };
       next();
     } catch (e) {
       next(new Error(e.message));

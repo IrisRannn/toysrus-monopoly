@@ -611,6 +611,45 @@ test("a burst of commands is acknowledged durably while screen snapshots are coa
   }
 });
 
+test("a broadcast read before a player joins cannot revoke their new socket", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "monopoly-joining-snapshot-"));
+  const app = await fixture(path.join(directory, "state.sqlite"));
+  const captured = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const read = app.store.read;
+  let socket;
+  try {
+    const room = (await api(app.url, "/api/rooms", {})).body;
+    const route = `/api/rooms/${room.code}`;
+    const stale = await read(room.code);
+    const joined = (await api(app.url, route + "/players", { team: "east", nickname: "new player" })).body;
+    app.store.read = async () => {
+      app.store.read = read;
+      captured.resolve();
+      await release.promise;
+      return stale;
+    };
+    await captured.promise;
+    socket = io(app.url, {
+      auth: { room: room.code, role: "player", token: joined.token },
+      transports: ["websocket"],
+      autoConnect: false,
+      reconnection: false,
+    });
+    const snapshot = waitState(socket, (state) => state.me?.id === joined.playerId);
+    socket.once("connect", () => release.resolve());
+    socket.connect();
+    await snapshot;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(socket.connected, true);
+  } finally {
+    release.resolve();
+    socket?.disconnect();
+    await app.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("revoking one player updates every remaining connection online count", async () => {
   const directory = await fs.mkdtemp(
     path.join(os.tmpdir(), "monopoly-presence-"),

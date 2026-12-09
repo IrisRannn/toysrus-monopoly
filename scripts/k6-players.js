@@ -32,6 +32,11 @@ const sessionOK = new Rate("session_ok");
 const answersOK = new Rate("answer_ok");
 const loginTime = new Trend("socket_login_ms", true);
 const answerTime = new Trend("answer_ack_ms", true);
+const answerPhases = Object.fromEntries(Object.entries({
+  queueMs: "queue", poolMs: "pool", readMs: "read_lock", applyMs: "apply",
+  writeMs: "write", commitMs: "commit", afterCommitMs: "after_commit", serverMs: "server",
+}).map(([key, name]) => [key, new Trend(`answer_${name}_ms`, true)]));
+const answerOutsideServerTime = new Trend("answer_outside_handler_ms", true);
 const visibleTime = new Trend("answer_visible_ms", true);
 const onlinePlayers = new Trend("online_players");
 const drops = new Counter("unexpected_disconnects");
@@ -261,12 +266,22 @@ export default function (plan) {
       socket.send(`42${id}${JSON.stringify(["command", { type: "answer", payload: { option, ballotId: ballot } }])}`);
     }, Math.random() * SPREAD);
   }
-  try {
-    socket = new WebSocket(BASE.replace(/^http/, "ws") + "/socket.io/?EIO=4&transport=websocket", [], { tags: { name: "game_socket" } });
-  } catch (error) { finish(false, "创建连接失败", errorDetail(error)); return; }
-  const connectTimer = later(() => finish(false, "连接认证超过10秒"), 10000);
-  later(() => finish(true, "到时退出"), plan.closeAt - Date.now());
-  socket.onmessage = ({ data }) => {
+  let connectTimer, connectAttempts = 0;
+  function connectionFailed(reason, detail) {
+    if (finished) return;
+    if (FULL_GAME && !authed && connectAttempts < 2) {
+      cancel(connectTimer);
+      if (heartbeatTimer !== undefined) cancel(heartbeatTimer);
+      const previous = socket;
+      socket = undefined;
+      try { previous?.close(); } catch { /* Already closed. */ }
+      console.warn(`玩家${vu}首次长连接失败，使用原凭证重试：${reason}`);
+      later(openConnection, 500);
+      return;
+    }
+    finish(false, reason, detail);
+  }
+  function onMessage({ data }) {
     const packet = String(data);
     try {
       if (packet.startsWith("0")) {
@@ -310,15 +325,38 @@ export default function (plan) {
         }
         answersOK.add(ack.ok === true);
         if (ack.ok) {
-          acceptedAnswers.add(1); answerTime.add(Date.now() - answer.sentAt);
+          const elapsed = Date.now() - answer.sentAt;
+          acceptedAnswers.add(1); answerTime.add(elapsed);
+          if (Number.isFinite(ack.timing?.serverMs)) {
+            for (const [key, metric] of Object.entries(answerPhases))
+              if (Number.isFinite(ack.timing[key])) metric.add(ack.timing[key]);
+            answerOutsideServerTime.add(Math.max(0, elapsed - ack.timing.serverMs));
+          }
           if (vu <= 5) console.log(`玩家${vu}（${teamNames[team]}）答案已被服务器接受。`);
         }
         else { bad = true; console.error(`玩家${vu}答案未被接受：${ack.error}`); }
       }
     } catch (error) { bad = true; finish(false, "处理消息失败", errorDetail(error)); }
-  };
-  socket.onerror = (error) => finish(false, "连接错误", errorDetail(error));
-  socket.onclose = (event) => finish(false, "连接中途关闭", `关闭码=${event?.code ?? "未知"}，${errorDetail(event)}`);
+  }
+  function openConnection() {
+    if (finished) return;
+    connectAttempts++;
+    try {
+      socket = new WebSocket(BASE.replace(/^http/, "ws") + "/socket.io/?EIO=4&transport=websocket", [], { tags: { name: "game_socket" } });
+    } catch (error) {
+      connectionFailed("创建连接失败", errorDetail(error));
+      return;
+    }
+    const current = socket;
+    connectTimer = later(() => connectionFailed("连接认证超过10秒"), 10000);
+    current.onmessage = (event) => { if (socket === current) onMessage(event); };
+    current.onerror = (error) => { if (socket === current) connectionFailed("连接错误", errorDetail(error)); };
+    current.onclose = (event) => {
+      if (socket === current) connectionFailed("连接中途关闭", `关闭码=${event?.code ?? "未知"}，${errorDetail(event)}`);
+    };
+  }
+  later(() => finish(true, "到时退出"), plan.closeAt - Date.now());
+  openConnection();
 }
 
 export function teardown(plan) {
