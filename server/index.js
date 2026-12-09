@@ -28,7 +28,7 @@ import {
 import { importQuestions, COLUMNS, safeCsv } from "./lib/import.js";
 import { audioState } from "../shared/audioSettings.js";
 import { BUILTIN_BGM } from "../shared/builtinBgm.js";
-import { EVENT_ROOM_CODE, LEGACY_ROOM_CODE, PLAYER_ENTRY_PATH, PREVIEW_ROOM_CODE } from "../shared/siteSettings.js";
+import { EVENT_ROOM_CODE, LEGACY_ROOM_CODE, LOAD_TEST_ROOM_CODE, PLAYER_ENTRY_PATH, PREVIEW_ROOM_CODE } from "../shared/siteSettings.js";
 import { saveBgm, bgmPath, MAX_BGM_BYTES } from "./lib/audioAssets.js";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export async function createApp(options = {}) {
@@ -323,7 +323,7 @@ export async function createApp(options = {}) {
     let created = false;
     await store.mutate(code, (s) => {
       if (!s) {
-        if (![EVENT_ROOM_CODE, LEGACY_ROOM_CODE].includes(code)) throw new GameError("房间不存在", 404);
+        if (![EVENT_ROOM_CODE, LEGACY_ROOM_CODE, LOAD_TEST_ROOM_CODE].includes(code)) throw new GameError("房间不存在", 404);
         created = true;
         return { state: newRoom(code, hash(credential)) };
       }
@@ -543,7 +543,7 @@ export async function createApp(options = {}) {
           limit("socket:" + socket.id, 180, 60000);
           if (type === "importQuestions")
             throw new GameError("请通过HTTP接口导入题库");
-          const timing = type === "answer" && socket.data.code === LEGACY_ROOM_CODE && store.kind === "postgresql"
+          const timing = type === "answer" && [LEGACY_ROOM_CODE, LOAD_TEST_ROOM_CODE].includes(socket.data.code) && store.kind === "postgresql"
             ? { received: performance.now() }
             : undefined;
           const state = await perform(

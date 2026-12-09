@@ -13,7 +13,7 @@ import { tileMessages } from "../../shared/tileMessages.js";
 import { MOVEMENT_MS_PER_TILE, MIN_MOVEMENT_MS, PRESENTATION_MS } from "../../shared/gameTiming.js";
 import { DEFAULT_AUDIO, audioState } from "../../shared/audioSettings.js";
 import { BUILTIN_BGM } from "../../shared/builtinBgm.js";
-import { PREVIEW_ROOM_CODE } from "../../shared/siteSettings.js";
+import { LOAD_TEST_ROOM_CODE, PREVIEW_ROOM_CODE } from "../../shared/siteSettings.js";
 import { ACTIVITY_DICE_WEIGHTS } from "../../shared/diceRules.js";
 import { PRIZE_SETTINGS } from "../../shared/prizeSettings.js";
 import { rollActivityDie } from "./dice.js";
@@ -35,6 +35,7 @@ const requireThat = (condition, message) => {
 };
 const clone = (x) => structuredClone(x);
 const TURN_AUTOMATION_VERSION = 1;
+const usesChampionStage = (code) => code === PREVIEW_ROOM_CODE || code === LOAD_TEST_ROOM_CODE;
 const BRAND_ASSETS_VERSION = "20261104-brand-v1";
 const gameFields = [
   "status",
@@ -127,7 +128,7 @@ export function newRoom(code, hostHash) {
     questionBankVersion: QUESTION_BANK_VERSION,
     events: [],
     positions: clone(tilePositions),
-    settings: { answerSeconds: 30, autoAdvance: true, hostOnlyRepresentatives: code === PREVIEW_ROOM_CODE },
+    settings: { answerSeconds: 30, autoAdvance: true, hostOnlyRepresentatives: usesChampionStage(code) },
     representativeRoster: {},
     turnAutomationVersion: TURN_AUTOMATION_VERSION,
     audio: clone(DEFAULT_AUDIO),
@@ -195,7 +196,7 @@ function finish(s, team, now) {
   event(s, "finish", `${team.name}冲线，获得第${team.finishOrder}名`);
 }
 function celebrateFirstWinner(s, now) {
-  if (s.code !== PREVIEW_ROOM_CODE) return false;
+  if (!usesChampionStage(s.code)) return false;
   const winner = Object.values(s.teams).find((team) => team.finishOrder === 1);
   if (!winner) return false;
   s.victory ||= { id: randomUUID(), team: winner.id, at: now };
@@ -207,7 +208,7 @@ function celebrateFirstWinner(s, now) {
   return true;
 }
 export function upgradeFirstWinner(s, now = Date.now()) {
-  if (s.code !== PREVIEW_ROOM_CODE || !["running", "paused"].includes(s.status)) return false;
+  if (!usesChampionStage(s.code) || !["running", "paused"].includes(s.status)) return false;
   if (!Object.values(s.teams).some((team) => team.finishOrder === 1)) return false;
   if (s.phase === "moving" && s.teams[s.currentTeam].finishOrder === 1) return false;
   return celebrateFirstWinner(s, now);
@@ -330,7 +331,7 @@ function applyTile(s, tile, now) {
 }
 function canAutoAdvance(s) {
   return (
-    (s.code !== PREVIEW_ROOM_CODE || !Object.values(s.teams).some((team) => team.finishOrder)) &&
+    (!usesChampionStage(s.code) || !Object.values(s.teams).some((team) => team.finishOrder)) &&
     s.settings.autoAdvance &&
     ["running", "paused"].includes(s.status) &&
     s.currentTeam !== "shanghai" &&
@@ -355,7 +356,7 @@ function complete(s, now) {
   }
 }
 function next(s, _now, actor = "system") {
-  requireThat(s.code !== PREVIEW_ROOM_CODE || !Object.values(s.teams).some((team) => team.finishOrder), "冠军已产生，请主持人结束游戏");
+  requireThat(!usesChampionStage(s.code) || !Object.values(s.teams).some((team) => team.finishOrder), "冠军已产生，请主持人结束游戏");
   requireThat(s.phase === "turn_complete", "请先完成当前格子事件或答题");
   checkpoint(s, "切换下一队");
   const index = s.order.indexOf(s.currentTeam);
@@ -392,7 +393,7 @@ export function tick(s, now = Date.now()) {
   const team = s.teams[s.currentTeam];
   if (s.phase === "rolling") move(s, team.position + s.dice.value, "dice", now);
   else if (s.phase === "moving") {
-    if (s.code === PREVIEW_ROOM_CODE && team.finishOrder === 1) {
+    if (usesChampionStage(s.code) && team.finishOrder === 1) {
       complete(s, now);
       return true;
     }
