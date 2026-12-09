@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { createApp } from "../server/index.js";
 import { createStore } from "../server/lib/store.js";
 import { authorize } from "../server/lib/auth.js";
-import { newRoom, command, publicState, GameError } from "../server/lib/engine.js";
+import { newRoom, command, prepareAnswer, publicState } from "../server/lib/engine.js";
 import { postgresSchemaSql } from "../server/lib/postgresMigration.js";
 const url = process.env.TEST_DATABASE_URL;
 const code = "471902", host = { role: "host" };
@@ -31,7 +32,10 @@ async function fixture(fn) {
     await pool.end();
   }
 }
-const vote = (id, option = "A") => (s) => command(s, { role: "player", playerId: id }, "answer", { option, ballotId: s.quiz.ballotId });
+const vote = (id, option = "A", ballotId) => {
+  const receivedAt = Date.now();
+  return (s) => prepareAnswer(s, { role: "player", playerId: id }, { option, ballotId }, receivedAt);
+};
 
 test("concurrent HTTP joins return distinct committed credentials and reject invalid entries", { skip: !url }, async () => {
   await fixture(async ({ pool, schema, store, initial }) => {
@@ -52,7 +56,26 @@ test("concurrent HTTP joins return distinct committed credentials and reject inv
         assert.equal(response.status, index === 17 ? 400 : 201);
         return { nickname, credentials: await response.json(), ok: response.ok };
       }));
-      const stored = (await pool.query(`SELECT state FROM ${schema}.game_rooms WHERE code=$1`, [code])).rows[0].state;
+      const raw = async () => (await pool.query(
+        `SELECT version,state FROM ${schema}.game_rooms WHERE code=$1`, [code],
+      )).rows[0];
+      const beforeFold = await raw();
+      assert.deepEqual(beforeFold.state, initial, "Joining must leave the room JSON untouched");
+      assert.equal(Number(beforeFold.version), initial.version + 79);
+      const audits = (await pool.query(
+        `SELECT data,before_state,after_state FROM ${schema}.game_events WHERE room_code=$1 AND event_type='join'`, [code],
+      )).rows;
+      assert.equal(audits.length, 79);
+      assert(audits.every((audit) => audit.before_state.quiz.id === initial.quiz.id &&
+        audit.before_state.quiz.submitted === 0 &&
+        JSON.stringify(audit.before_state) === JSON.stringify(audit.after_state)));
+      const reopened = await createStore({ databaseUrl: url, schema });
+      let stored;
+      try {
+        stored = await reopened.read(code);
+      } finally {
+        await reopened.close();
+      }
       assert.equal(Object.keys(stored.players).length, Object.keys(initial.players).length + 79);
       assert.equal(stored.version, initial.version + 79);
       assert.equal(stored.events.filter((entry) => entry.type === "join").length, 79);
@@ -62,23 +85,44 @@ test("concurrent HTTP joins return distinct committed credentials and reject inv
         assert.equal(authorize(stored, "player", credentials.token).playerId, credentials.playerId);
         assert.equal(stored.players[credentials.playerId].nickname, nickname);
       }
+      const lateId = randomUUID();
+      const pending = store.join(code, { id: lateId, tokenHash: "test-hash" }, { team: "east", nickname: "并发入场" });
+      const hostAction = store.mutate(code, (state) => {
+        assert.equal(state.players[lateId].nickname, "并发入场");
+        command(state, host, "closeQuiz");
+        command(state, host, "removePlayer", { playerId: lateId });
+      });
+      await Promise.all([pending, hostAction]);
+      const folded = await raw();
+      assert.equal(folded.state.players[lateId].removed, true);
+      assert.equal(folded.state.events.filter((entry) => entry.type === "join").length, 80);
+      assert.deepEqual(folded.state, await store.read(code));
+      assert.equal((await pool.query(`SELECT count(*)::int AS total FROM ${schema}.game_pending_joins`)).rows[0].total, 0);
+
+      const newCode = "471903";
+      const firstPlayer = { id: randomUUID(), tokenHash: "test-hash" };
+      const createRoom = () => newRoom(newCode, "test-host");
+      await assert.rejects(store.join(newCode, firstPlayer, { team: "invalid", nickname: "首位玩家" }, createRoom), /队伍无效/);
+      assert.equal(await store.read(newCode), null);
+      await store.join(newCode, firstPlayer, { team: "east", nickname: "首位玩家" }, createRoom);
+      const created = await store.read(newCode);
+      assert.equal(created.version, 1);
+      assert.equal(created.players[firstPlayer.id].nickname, "首位玩家");
+      assert.equal(created.events.at(-1).actor, firstPlayer.id);
     } finally {
       await app.close();
     }
   });
 });
 
-test("PostgreSQL batches votes durably, preserves individual audits and isolates a rejected callback", { skip: !url }, async () => {
+test("PostgreSQL batches votes durably, preserves individual audits and rejects a stale ballot", { skip: !url }, async () => {
   await fixture(async ({ schema, pool, store, initial }) => {
     const jobs = [];
     for (let i = 0; i < 20; i++) {
-      if (i === 3) jobs.push(store.mutate(code, (s) => {
-        s.players.p0.nickname = "不得保存的错误修改";
-        throw new GameError("故意拒绝的投票");
-      }, { batch: true }));
-      jobs.push(store.mutate(code, vote(`p${i}`, i % 2 ? "B" : "A"), { batch: true }));
+      if (i === 3) jobs.push(store.submitAnswer(code, vote("p0", "C", "old-ballot")));
+      jobs.push(store.submitAnswer(code, vote(`p${i}`, i % 2 ? "B" : "A")));
     }
-    jobs.push(store.mutate(code, vote("p0", "D"), { batch: true }));
+    jobs.push(store.submitAnswer(code, vote("p0", "D")));
     const results = await Promise.allSettled(jobs);
     assert.equal(results.filter((r) => r.status === "fulfilled").length, 21);
     assert.equal(results.filter((r) => r.status === "rejected").length, 1);
@@ -104,45 +148,74 @@ test("PostgreSQL rolls back every batched vote on a storage error and accepts su
   await fixture(async ({ schema, pool, store, initial }) => {
     await pool.query(`ALTER TABLE ${schema}.answers ADD CONSTRAINT fail_test_option CHECK(option!='D')`);
     const results = await Promise.allSettled([
-      store.mutate(code, vote("p0", "A"), { batch: true }),
-      store.mutate(code, vote("p1", "D"), { batch: true }),
+      store.submitAnswer(code, vote("p0", "A")),
+      store.submitAnswer(code, vote("p1", "D")),
     ]);
     assert(results.every((r) => r.status === "rejected" && r.reason.code === "23514"));
     assert.deepEqual(await store.read(code), initial);
     assert.equal((await pool.query(`SELECT count(*)::int n FROM ${schema}.answers`)).rows[0].n, 0);
     assert.equal((await pool.query(`SELECT count(*)::int n FROM ${schema}.game_events WHERE event_type='answer'`)).rows[0].n, 0);
     await pool.query(`ALTER TABLE ${schema}.answers DROP CONSTRAINT fail_test_option`);
-    await store.mutate(code, vote("p0"), { batch: true });
+    await store.submitAnswer(code, vote("p0"));
     assert.equal((await store.read(code)).quiz.answers.p0.option, "A");
   });
 });
 
 test("a burst spanning multiple transactions keeps every vote ahead of a subsequent host close", { skip: !url }, async () => {
   await fixture(async ({ schema, pool, store, initial }) => {
-    const votes = Array.from({ length: 130 }, (_, i) => store.mutate(code, vote(`p${i % 20}`), { batch: true }));
+    const votes = Array.from({ length: 240 }, (_, i) => store.submitAnswer(code, vote(`p${i % 20}`)));
     const close = store.mutate(code, (s) => command(s, host, "closeQuiz"));
     await Promise.all([...votes, close]);
     const state = await store.read(code);
-    assert.equal(state.version, initial.version + 131);
+    assert.equal(state.version, initial.version + 241);
     assert.equal(state.phase, "quiz_closed");
     assert.equal(Object.keys(state.quiz.answers).length, 20);
-    assert.equal((await pool.query(`SELECT count(*)::int n FROM ${schema}.game_events WHERE event_type='answer'`)).rows[0].n, 130);
+    assert.equal((await pool.query(`SELECT count(*)::int n FROM ${schema}.game_events WHERE event_type='answer'`)).rows[0].n, 240);
+  });
+});
+
+test("votes keep coalescing while waiting for the database room lock", { skip: !url }, async () => {
+  await fixture(async ({ schema, pool, store }) => {
+    const blocker = await pool.connect();
+    const jobs = [];
+    const timings = [];
+    const submit = (index) => {
+      const timing = { received: performance.now() };
+      timings.push(timing);
+      jobs.push(store.submitAnswer(code, vote(`p${index}`), timing));
+    };
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`${schema}:${code}`]);
+      submit(0);
+      await delay(45);
+      submit(1);
+      await delay(45);
+      submit(2);
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+    }
+    await Promise.all(jobs);
+    assert.deepEqual(timings.map(({ batchSize }) => batchSize), [3, 3, 3]);
+    for (const { queueMs, poolMs, readMs } of timings)
+      assert([queueMs, poolMs, readMs].every((ms) => ms >= 0));
   });
 });
 
 test("host close and shutdown flush earlier votes; no delayed vote can reopen a closed ballot", { skip: !url }, async () => {
   await fixture(async ({ schema, store, initial }) => {
-    const first = store.mutate(code, vote("p0"), { batch: true });
-    const second = store.mutate(code, vote("p1"), { batch: true });
+    const first = store.submitAnswer(code, vote("p0"));
+    const second = store.submitAnswer(code, vote("p1"));
     const closed = store.mutate(code, (s) => command(s, host, "closeQuiz"));
     await Promise.all([first, second, closed]);
     const state = await store.read(code);
     assert.equal(state.phase, "quiz_closed");
     assert.equal(Object.keys(state.quiz.answers).length, 2);
-    await assert.rejects(store.mutate(code, vote("p2"), { batch: true }), /截止/);
+    await assert.rejects(store.submitAnswer(code, vote("p2")), /截止/);
     assert.equal((await store.read(code)).version, initial.version + 3);
     await store.mutate(code, (s) => { s.phase = "answering"; });
-    const finalVote = store.mutate(code, vote("p3"), { batch: true });
+    const finalVote = store.submitAnswer(code, vote("p3"));
     await store.close();
     await finalVote;
     const reopened = await createStore({ databaseUrl: url, schema });

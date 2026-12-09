@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import initSqlJs from "sql.js";
 import pg from "pg";
-import { GameError } from "./engine.js";
+import { applyVote, GameError, joinPlayer } from "./engine.js";
 import { databaseSchema, migrateSqliteToPostgres } from "./postgresMigration.js";
 const encoded = (x) => JSON.stringify(x);
 const decoded = (x) => (typeof x === "string" ? JSON.parse(x) : x);
@@ -23,6 +23,15 @@ CREATE TABLE IF NOT EXISTS answers (id TEXT PRIMARY KEY, room_code TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS game_events (id TEXT PRIMARY KEY, room_code TEXT NOT NULL, data TEXT NOT NULL, before_state TEXT, after_state TEXT);
 CREATE TABLE IF NOT EXISTS game_turns (id TEXT PRIMARY KEY, room_code TEXT NOT NULL, data TEXT NOT NULL);
 `;
+function answerRow(s, playerId, answer) {
+  return {
+    ...answer,
+    playerId,
+    questionId: s.quiz.question.id,
+    quizId: s.quiz.id,
+    team: s.currentTeam,
+  };
+}
 function rows(s) {
   return {
     teams: Object.values(s.teams).map((x) => [`${s.code}:${x.id}`, x]),
@@ -31,13 +40,7 @@ function rows(s) {
     answers: s.quiz
       ? Object.entries(s.quiz.answers).map(([id, a]) => [
           `${s.quiz.id}:${id}`,
-          {
-            ...a,
-            playerId: id,
-            questionId: s.quiz.question.id,
-            quizId: s.quiz.id,
-            team: s.currentTeam,
-          },
+          answerRow(s, id, a),
         ])
       : [],
     game_events: s.events.map((e) => [e.id, e]),
@@ -73,6 +76,49 @@ function auditState(s) {
           : null,
       }
     : null;
+}
+const MAX_ROOM_PLAYERS = 5000;
+const JOIN_BATCH_SIZE = 128;
+const ANSWER_BATCH_SIZE = 128;
+
+function initializeJoinRoom(state, createRoom) {
+  if (state) return state;
+  if (!createRoom) throw new GameError("房间不存在", 404);
+  return createRoom();
+}
+
+async function writePostgresRoom(client, schema, state) {
+  await client.query(
+    `WITH folded AS (DELETE FROM ${schema}.game_pending_joins WHERE room_code=$1)
+     INSERT INTO ${schema}.game_rooms(code,version,state) VALUES($1,$2,$3)
+     ON CONFLICT(code) DO UPDATE SET version=EXCLUDED.version,state=EXCLUDED.state`,
+    [state.code, state.version, encoded(state)],
+  );
+}
+
+async function loadPostgresRoom(client, schema, code) {
+  // Load both parts in one MVCC snapshot, including during compaction.
+  const { rows: [room] } = await client.query(
+    `SELECT r.state, r.version, (
+       SELECT jsonb_agg(jsonb_build_array(p.data, e.data) ORDER BY j.version)
+       FROM ${schema}.game_pending_joins j
+       JOIN ${schema}.players p ON p.id=j.player_id
+       JOIN ${schema}.game_events e ON e.id=j.event_id
+       WHERE j.room_code=r.code
+     ) AS joins FROM ${schema}.game_rooms r WHERE r.code=$1`,
+    [code],
+  );
+  if (!room) return null;
+  const state = decoded(room.state);
+  if (room.joins) {
+    for (const [player, event] of room.joins) {
+      state.players[player.id] = player;
+      state.events.push(event);
+    }
+    state.version = Number(room.version);
+    state.undo = null;
+  }
+  return state;
 }
 function differences(s, before) {
   const afterRows = rows(s),
@@ -116,6 +162,57 @@ async function writePostgresProjections(client, schema, next, previous, audits) 
     }
   }
 }
+function applyPostgresVotes(state, jobs, votes, audits) {
+  // This snapshot is private to the transaction. Validation never mutates it,
+  // so one rejected vote cannot change state seen by the next request.
+  let before = auditState(state);
+  return jobs.map(({ prepare }) => {
+    let vote;
+    try {
+      vote = prepare(state);
+    } catch (error) {
+      return { ok: false, error };
+    }
+    const { playerId, answer, event } = vote;
+    const submitted = before.quiz.submitted + Number(!Object.hasOwn(state.quiz.answers, playerId));
+    const after = { ...before, quiz: { ...before.quiz, submitted } };
+    applyVote(state, vote);
+    state.version++;
+    votes.set(playerId, {
+      id: `${state.code}:${state.quiz.id}:${playerId}`,
+      data: answerRow(state, playerId, answer),
+    });
+    audits.push({
+      id: `${state.code}:${event.id}`,
+      data: event,
+      before_state: before,
+      after_state: after,
+    });
+    before = after;
+    return { ok: true };
+  });
+}
+
+async function writePostgresVotes(client, schema, state, votes, audits) {
+  // Only touched ballots and new audit records are projected. Each batch
+  // persists the room once, with no history scan or per-vote state copies.
+  await client.query(
+    `WITH folded AS (
+       DELETE FROM ${schema}.game_pending_joins WHERE room_code=$1
+     ), saved_votes AS (
+       INSERT INTO ${schema}.answers(id,room_code,data)
+       SELECT id,$1,data FROM jsonb_to_recordset($4::jsonb) AS v(id text,data jsonb)
+       ON CONFLICT(id) DO UPDATE SET data=EXCLUDED.data
+     ), saved_events AS (
+       INSERT INTO ${schema}.game_events(id,room_code,data,before_state,after_state)
+       SELECT id,$1,data,before_state,after_state
+       FROM jsonb_to_recordset($5::jsonb) AS e(id text,data jsonb,before_state jsonb,after_state jsonb)
+     )
+     UPDATE ${schema}.game_rooms SET version=$2,state=$3 WHERE code=$1`,
+    [state.code, state.version, encoded(state), encoded([...votes.values()]), encoded(audits)],
+  );
+}
+
 export async function createStore({
   databaseUrl = process.env.DATABASE_URL,
   file = process.env.DATA_FILE || "data/game.sqlite",
@@ -149,27 +246,44 @@ export async function createStore({
         console.log("Storage migration:", JSON.stringify(result));
       }
       await pool.query(`SELECT code FROM ${schema}.game_rooms LIMIT 1`);
+      await pool.query(`BEGIN;
+        SELECT pg_advisory_xact_lock(hashtext('${schema}:game_pending_joins'));
+        CREATE TABLE IF NOT EXISTS ${schema}.game_pending_joins (
+          room_code text NOT NULL REFERENCES ${schema}.game_rooms(code) ON DELETE CASCADE,
+          version bigint NOT NULL,
+          player_id text NOT NULL,
+          event_id text NOT NULL,
+          PRIMARY KEY(room_code, version)
+        );
+        ALTER TABLE ${schema}.game_pending_joins ENABLE ROW LEVEL SECURITY;
+        REVOKE ALL ON ${schema}.game_pending_joins FROM PUBLIC;
+        COMMIT;`);
     } catch (error) {
       await pool.end();
       throw error;
     }
     const pending = new Map();
+    const pendingJoins = new Map();
     let closing = false, closePromise;
-    const transaction = async (code, jobs) => {
-      const measured = jobs.some((job) => job.timing);
+    const transaction = async (code, group) => {
+      const { jobs, answers } = group;
+      const measured = !!answers || jobs.some((job) => job.timing);
       const started = measured ? performance.now() : 0;
       const client = await pool.connect();
       const connected = measured ? performance.now() : 0;
       try {
         await client.query("BEGIN");
-        // Serialize both batched votes and ordinary commands across connections.
+        // Serialize joins, votes and ordinary commands across connections.
         await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`${schema}:${code}`]);
-        const { rows } = await client.query(`SELECT state FROM ${schema}.game_rooms WHERE code=$1 FOR UPDATE`, [code]);
+        const previous = await loadPostgresRoom(client, schema, code);
+        if (pending.get(code) === group) pending.delete(code);
         const loaded = measured ? performance.now() : 0;
-        const previous = rows[0] ? decoded(rows[0].state) : null;
         let current = previous, changed = false;
         const outcomes = [], audits = new Map();
-        for (const job of jobs) {
+        const votes = new Map(), answerAudits = [];
+        if (answers) {
+          outcomes.push(...applyPostgresVotes(current, jobs, votes, answerAudits));
+        } else for (const job of jobs) {
           // A rejected command cannot leave partial edits in the next request's state.
           const candidate = current ? structuredClone(current) : null;
           try {
@@ -190,11 +304,10 @@ export async function createStore({
           }
         }
         const applied = measured ? performance.now() : 0;
-        if (changed) {
-          await client.query(
-            `INSERT INTO ${schema}.game_rooms(code,version,state) VALUES($1,$2,$3) ON CONFLICT(code) DO UPDATE SET version=EXCLUDED.version,state=EXCLUDED.state`,
-            [code, current.version, encoded(current)],
-          );
+        if (votes.size) {
+          await writePostgresVotes(client, schema, current, votes, answerAudits);
+        } else if (changed) {
+          await writePostgresRoom(client, schema, current);
           await writePostgresProjections(client, schema, current, previous, audits);
         }
         const written = measured ? performance.now() : 0;
@@ -205,9 +318,9 @@ export async function createStore({
             if (!timing) continue;
             Object.assign(timing, {
               batchSize: jobs.length,
-              queueMs: started - timing.received,
-              poolMs: connected - started,
-              readMs: loaded - connected,
+              queueMs: Math.max(0, started - timing.received),
+              poolMs: Math.max(0, connected - Math.max(started, timing.received)),
+              readMs: loaded - Math.max(connected, timing.received),
               applyMs: applied - loaded,
               writeMs: written - applied,
               commitMs: committed - written,
@@ -225,27 +338,129 @@ export async function createStore({
         client.release();
       }
     };
-    const flush = (code) => {
+    const joinTransaction = async (code, group) => {
+      const client = await pool.connect();
+      // Keep accepting joins while the queue, pool or room lock is busy.
+      const takeJobs = () => {
+        if (pendingJoins.get(code) === group) pendingJoins.delete(code);
+        return group.jobs;
+      };
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`${schema}:${code}`]);
+        const jobs = takeJobs();
+        const { rows: [room] } = await client.query(
+          `SELECT r.version, (SELECT count(*)::int FROM ${schema}.players
+             WHERE room_code=r.code) AS players,
+             jsonb_build_object('status', s.status, 'phase', s.phase, 'teams', s.teams,
+               'turnId', s."turnId", 'currentTeam', s."currentTeam", 'dice', s.dice,
+               'quiz', CASE WHEN s.quiz IS NOT NULL THEN jsonb_build_object(
+                 'id', s.quiz->'id', 'submitted', (SELECT count(*) FROM jsonb_object_keys(s.quiz->'answers')),
+                 'result', s.quiz->'result') END) AS audit
+           FROM ${schema}.game_rooms r CROSS JOIN LATERAL jsonb_to_record(r.state) AS
+             s(status text, phase text, teams jsonb, "turnId" integer, "currentTeam" text, dice jsonb, quiz jsonb)
+           WHERE r.code=$1`, [code],
+        );
+        const initial = room ? null : initializeJoinRoom(null, jobs[0].createRoom);
+        const audit = room?.audit ?? auditState(initial);
+        let version = Number(room?.version ?? 0);
+        const count = room?.players ?? 0;
+        const joins = [];
+        const outcomes = jobs.map(({ player, input }) => {
+          try {
+            if (count + joins.length >= MAX_ROOM_PLAYERS)
+              throw new GameError("房间人数已达上限");
+            const event = joinPlayer(player, input, audit.teams);
+            joins.push({ player, event, version: ++version });
+            return { ok: true };
+          } catch (error) {
+            return { ok: false, error };
+          }
+        });
+        if (joins.length) {
+          if (initial) {
+            // The public room can be created by its first successful join.
+            initial.version = 1;
+            await writePostgresRoom(client, schema, initial);
+            await writePostgresProjections(client, schema, initial, null, new Map());
+          }
+          await client.query(
+            `WITH joins AS (
+               SELECT * FROM jsonb_to_recordset($2::jsonb) AS j(player jsonb, event jsonb, version bigint)
+             ), saved_players AS (
+               INSERT INTO ${schema}.players(id,room_code,data)
+               SELECT $1||':'||(player->>'id'), $1, player FROM joins
+             ), saved_events AS (
+               INSERT INTO ${schema}.game_events(id,room_code,data,before_state,after_state)
+               SELECT $1||':'||(event->>'id'), $1, event, $3::jsonb, $3::jsonb FROM joins
+             ), markers AS (
+               INSERT INTO ${schema}.game_pending_joins(room_code,version,player_id,event_id)
+               SELECT $1, version, $1||':'||(player->>'id'), $1||':'||(event->>'id') FROM joins
+             )
+             UPDATE ${schema}.game_rooms SET version=$4 WHERE code=$1`,
+            [code, encoded(joins), encoded(audit), version],
+          );
+        }
+        await client.query("COMMIT");
+        return outcomes;
+      } catch (error) {
+        takeJobs();
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    };
+    const flushJoins = (code, seal = false) => {
+      const group = pendingJoins.get(code);
+      if (!group) return;
+      if (seal) pendingJoins.delete(code);
+      if (group.queued) return;
+      group.queued = true;
+      clearTimeout(group.timer);
+      void queue(code, () => joinTransaction(code, group)).then(
+        (outcomes) => outcomes.forEach((outcome, i) => !outcome.ok
+          ? group.jobs[i].reject(outcome.error)
+          : group.jobs[i].resolve()),
+        (error) => {
+          if (pendingJoins.get(code) === group) pendingJoins.delete(code);
+          group.jobs.forEach((job) => job.reject(error));
+        },
+      );
+    };
+    const flush = (code, seal = true) => {
       const batch = pending.get(code);
       if (!batch) return;
-      pending.delete(code);
+      if (seal) pending.delete(code);
+      if (batch.queued) return;
+      batch.queued = true;
       clearTimeout(batch.timer);
-      void queue(code, () => transaction(code, batch.jobs)).then(
+      void queue(code, () => transaction(code, batch)).then(
         (outcomes) => outcomes.forEach((outcome, i) => !outcome.ok
           ? batch.jobs[i].reject(outcome.error)
           : batch.jobs[i].resolve(outcome.value ?? outcome.state)),
-        (error) => batch.jobs.forEach((job) => job.reject(error)),
+        (error) => {
+          if (pending.get(code) === batch) pending.delete(code);
+          batch.jobs.forEach((job) => job.reject(error));
+        },
       );
     };
+    const enqueueBatch = (code, job, answers) => new Promise((resolve, reject) => {
+      let group = pending.get(code);
+      if (group && group.answers !== answers) {
+        flush(code);
+        group = null;
+      }
+      if (!group) {
+        group = { jobs: [], answers, timer: setTimeout(() => flush(code, !answers), 20) };
+        pending.set(code, group);
+      }
+      group.jobs.push({ ...job, resolve, reject });
+      if (group.jobs.length >= (answers ? ANSWER_BATCH_SIZE : 64)) flush(code);
+    });
     return {
       kind: "postgresql",
-      async read(code) {
-        const { rows } = await pool.query(
-          `SELECT state FROM ${schema}.game_rooms WHERE code=$1`,
-          [code],
-        );
-        return rows[0] ? decoded(rows[0].state) : null;
-      },
+      read: (code) => loadPostgresRoom(pool, schema, code),
       async codes() {
         return (
           await pool.query(`SELECT code FROM ${schema}.game_rooms`)
@@ -253,29 +468,41 @@ export async function createStore({
       },
       mutate(code, fn, { batch = false, timing } = {}) {
         if (closing) return Promise.reject(new Error("数据库正在关闭"));
+        flushJoins(code, true);
         if (!batch) {
           // Host actions and the deadline timer are barriers: all earlier batched requests
           // enter the durable queue before close/reveal/pause/reset can run.
           flush(code);
-          return queue(code, () => transaction(code, [{ fn }])).then(([outcome]) => {
+          return queue(code, () => transaction(code, { jobs: [{ fn }] })).then(([outcome]) => {
             if (!outcome.ok) throw outcome.error;
             return outcome.value ?? outcome.state;
           });
         }
+        return enqueueBatch(code, { fn, timing }, false);
+      },
+      submitAnswer(code, prepare, timing) {
+        if (closing) return Promise.reject(new Error("数据库正在关闭"));
+        flushJoins(code, true);
+        return enqueueBatch(code, { prepare, timing }, true);
+      },
+      join(code, player, input, createRoom) {
+        if (closing) return Promise.reject(new Error("数据库正在关闭"));
+        flush(code);
         return new Promise((resolve, reject) => {
-          let group = pending.get(code);
+          let group = pendingJoins.get(code);
           if (!group) {
-            group = { jobs: [], timer: setTimeout(() => flush(code), 20) };
-            pending.set(code, group);
+            group = { jobs: [], timer: setTimeout(() => flushJoins(code), 20) };
+            pendingJoins.set(code, group);
           }
-          group.jobs.push({ fn, resolve, reject, timing });
-          if (group.jobs.length >= 64) flush(code);
+          group.jobs.push({ player: { ...player, removed: false }, input, createRoom, resolve, reject });
+          if (group.jobs.length >= JOIN_BATCH_SIZE) flushJoins(code, true);
         });
       },
       close() {
         if (!closePromise) {
           closing = true;
           for (const code of pending.keys()) flush(code);
+          for (const code of pendingJoins.keys()) flushJoins(code, true);
           closePromise = Promise.allSettled([...queues.values()]).then(() => pool.end());
         }
         return closePromise;
@@ -355,7 +582,7 @@ export async function createStore({
       stmt.free();
     }
   };
-  return {
+  const store = {
     kind: "sqlite",
     read: async (code) => {
       const state = committedRooms.get(code);
@@ -419,10 +646,23 @@ export async function createStore({
         return result?.value ?? next;
       });
     },
+    join(code, credentials, input, createRoom) {
+      return store.mutate(code, (previous) => {
+        const state = initializeJoinRoom(previous, createRoom);
+        if (Object.keys(state.players).length >= MAX_ROOM_PLAYERS)
+          throw new GameError("房间人数已达上限");
+        const player = { ...credentials, removed: false };
+        state.events.push(joinPlayer(player, input, state.teams));
+        state.players[player.id] = player;
+        state.undo = null;
+        return { state };
+      });
+    },
     close: async () => {
       await waitForWrites();
       await persist();
       db.close();
     },
   };
+  return store;
 }

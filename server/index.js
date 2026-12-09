@@ -13,6 +13,7 @@ import { authorize, token, hash } from "./lib/auth.js";
 import {
   newRoom,
   command,
+  prepareAnswer,
   tick,
   event,
   GameError,
@@ -197,11 +198,16 @@ export async function createApp(options = {}) {
     timing,
   ) => {
     const receivedAt = Date.now();
-    const state = await store.mutate(code, (s) => {
+    const getActor = (s) => {
       const actor = authorize(s, role, credential, trustedPlayerId);
       if (actor.role === "screen") throw new GameError("大屏为只读界面", 403);
-      command(s, actor, type, payload, type === "answer" ? receivedAt : Date.now());
-    }, { batch: type === "answer", timing });
+      return actor;
+    };
+    const state = type === "answer" && store.submitAnswer
+      ? await store.submitAnswer(code, (s) => prepareAnswer(s, getActor(s), payload, receivedAt), timing)
+      : await store.mutate(code, (s) => {
+          command(s, getActor(s), type, payload, type === "answer" ? receivedAt : Date.now());
+        }, { batch: type === "answer", timing });
     scheduleBroadcast(code);
     return state;
   };
@@ -346,25 +352,14 @@ export async function createApp(options = {}) {
   app.post(
     "/api/rooms/:code/players",
     wrap(async (req, res) => {
-      limit("join:" + req.ip, 1000);
+      // Attendees can share the venue's public IP during the entry rush.
+      limit("join:" + req.ip, 1800);
       const credential = token(),
         id = randomUUID();
-      await store.mutate(req.params.code, (s) => {
-        if (!s && req.params.code === PREVIEW_ROOM_CODE) s = newRoom(PREVIEW_ROOM_CODE, hash(token()));
-        if (!s) throw new GameError("房间不存在", 404);
-        if (Object.keys(s.players).length >= 5000)
-          throw new GameError("房间人数已达上限");
-        s.players[id] = {
-          id,
-          tokenHash: hash(credential),
-          team: null,
-          nickname: "",
-          removed: false,
-          joinedAt: Date.now(),
-        };
-        command(s, { role: "player", playerId: id }, "join", req.body);
-        return { state: s };
-      }, { batch: true });
+      const createRoom = req.params.code === PREVIEW_ROOM_CODE
+        ? () => newRoom(PREVIEW_ROOM_CODE, hash(token()))
+        : undefined;
+      await store.join(req.params.code, { id, tokenHash: hash(credential) }, req.body, createRoom);
       scheduleBroadcast(req.params.code);
       res.status(201).json({ token: credential, playerId: id });
     }),

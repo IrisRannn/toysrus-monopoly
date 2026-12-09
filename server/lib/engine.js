@@ -56,15 +56,26 @@ const gameFields = [
   "prizeConfirmation",
   "victory",
 ];
-export function event(s, type, text, actor = "system", data = {}) {
-  s.events.push({
+function newEvent(type, text, actor, data = {}) {
+  return {
     id: randomUUID(),
     type,
     text,
     actor,
     at: Date.now(),
     ...data,
-  });
+  };
+}
+export function event(s, type, text, actor = "system", data) {
+  s.events.push(newEvent(type, text, actor, data));
+}
+export function joinPlayer(player, input, teams, now = Date.now()) {
+  requireThat(!player.team, "你已加入队伍，变更请联系主持人");
+  requireThat(TEAM_ORDER.includes(input.team), "队伍无效");
+  const nickname = typeof input.nickname === "string" ? input.nickname.trim() : "";
+  requireThat(nickname.length > 0 && nickname.length <= 24, "昵称应为1–24字");
+  Object.assign(player, { team: input.team, nickname, joinedAt: now });
+  return newEvent("join", `${nickname}加入${teams[input.team].name}`, player.id);
 }
 export function freshGame() {
   return {
@@ -468,6 +479,28 @@ export function validateQuestion(q) {
     explanation: String(q.explanation || "").slice(0, 3000),
   };
 }
+export function prepareAnswer(s, actor, input, now) {
+  const player = s.players[actor.playerId];
+  requireThat(actor.role !== "host", "主持人不能代替员工投票");
+  requireThat(actor.role === "player" && player && !player.removed, "无操作权限");
+  requireThat(s.status === "running", "游戏未进行或已暂停");
+  requireThat(s.phase === "answering" && now < s.quiz.endsAt, "答题已截止");
+  requireThat(player.team === s.currentTeam, "仅当前队伍员工可参与本题");
+  requireThat(["A", "B", "C", "D"].includes(input.option), "无效选项");
+  requireThat(!input.ballotId || input.ballotId === s.quiz.ballotId, "题目已更新，请为新题重新提交答案");
+  return {
+    playerId: player.id,
+    answer: { option: input.option, at: now },
+    event: newEvent("answer", `${player.nickname}提交或更新答案`, player.id, { private: true }),
+  };
+}
+
+export function applyVote(s, { playerId, answer, event }) {
+  s.quiz.answers[playerId] = answer;
+  s.undo = null;
+  s.events.push(event);
+}
+
 export function command(
   s,
   actor,
@@ -495,24 +528,8 @@ export function command(
   ) => event(state, type, text, by, data);
   if (type === "join") {
     requireThat(actor.role === "player", "仅玩家可加入");
-    requireThat(!player.team, "你已加入队伍，变更请联系主持人");
-    requireThat(TEAM_ORDER.includes(p.team), "队伍无效");
-    requireThat(
-      typeof p.nickname === "string" &&
-        p.nickname.trim().length > 0 &&
-        p.nickname.trim().length <= 24,
-      "昵称应为1–24字",
-    );
-    player.team = p.team;
-    player.nickname = p.nickname.trim();
-    player.joinedAt = now;
+    s.events.push(joinPlayer(player, p, s.teams, now));
     s.undo = null;
-    record(
-      s,
-      "join",
-      `${player.nickname}加入${s.teams[p.team].name}`,
-      actor.playerId,
-    );
   } else if (type === "start") {
     hostOnly();
     requireThat(s.status === "waiting", "游戏已开始");
@@ -681,17 +698,7 @@ export function command(
     );
     startBallot(s, question, seconds, now, "host", firstRound);
   } else if (type === "answer") {
-    requireThat(!host, "主持人不能代替员工投票");
-    running();
-    requireThat(s.phase === "answering" && now < s.quiz.endsAt, "答题已截止");
-    requireThat(player.team === s.currentTeam, "仅当前队伍员工可参与本题");
-    requireThat(["A", "B", "C", "D"].includes(p.option), "无效选项");
-    requireThat(!p.ballotId || p.ballotId === s.quiz.ballotId, "题目已更新，请为新题重新提交答案");
-    s.quiz.answers[player.id] = { option: p.option, at: now };
-    s.undo = null;
-    record(s, "answer", `${player.nickname}提交或更新答案`, player.id, {
-      private: true,
-    });
+    applyVote(s, prepareAnswer(s, actor, p, now));
   } else if (type === "closeQuiz") {
     hostOnly();
     running();
