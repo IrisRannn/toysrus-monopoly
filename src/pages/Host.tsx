@@ -338,8 +338,7 @@ export default function Host() {
               <section className="panel">
                 <h2>现场设置</h2>
                 <p className="muted">
-                  活动骰子：{s.diceProbabilities.map((chance, index) => `${index + 1}点${chance}%`).join("、")}。
-                  四支线上队伍使用相同分布；上海SSC按实体点数录入。三轮为节奏目标，不强制结束。
+                  自动投骰会降低重复点数的概率，并让尚未答题的队伍更容易走到有题可答的格子。上海SSC按实体点数录入。
                 </p>
                 <label className="inline-label">
                   <span>答题时间（秒）</span>

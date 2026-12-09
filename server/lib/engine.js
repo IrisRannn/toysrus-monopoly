@@ -45,6 +45,8 @@ const gameFields = [
   "turnId",
   "currentTeam",
   "dice",
+  "diceHistory",
+  "quizTeams",
   "movement",
   "presentation",
   "quiz",
@@ -99,6 +101,8 @@ export function freshGame() {
     turnId: 1,
     currentTeam: "east",
     dice: null,
+    diceHistory: { last: null, byTeam: {} },
+    quizTeams: {},
     movement: null,
     presentation: null,
     quiz: null,
@@ -209,6 +213,8 @@ export function upgradeFirstWinner(s, now = Date.now()) {
   return celebrateFirstWinner(s, now);
 }
 function startBallot(s, question, seconds, now, actor = "host", firstRound = null) {
+  s.quizTeams ??= {};
+  s.quizTeams[s.currentTeam] = true;
   s.quiz = {
     id: randomUUID(),
     tile: s.teams[s.currentTeam].position,
@@ -638,21 +644,33 @@ export function command(
         Number.isInteger(value) && value >= 1 && value <= 6,
         "骰子点数必须为1–6",
       );
-    } else if (type === "hostRoll") {
-      value = rng();
     } else {
-      requireThat(
-        !host &&
-          current().representativeId === actor.playerId &&
-          player.team === s.currentTeam,
-        "仅当前队伍指定代表可投骰",
+      if (type === "roll") {
+        requireThat(
+          !host &&
+            current().representativeId === actor.playerId &&
+            player.team === s.currentTeam,
+          "仅当前队伍指定代表可投骰",
+        );
+        requireThat(s.currentTeam !== "shanghai", "上海SSC不能线上投骰");
+      }
+      const position = current().position;
+      const quizTiles = s.quizTeams?.[s.currentTeam] ? [] : QUIZ_TILES.filter(
+        (tile) => tile > position && tile <= position + 6 && availableQuestions(s, tile).length > 0,
       );
-      requireThat(s.currentTeam !== "shanghai", "上海SSC不能线上投骰");
-      value = rng();
+      value = rng({
+        position,
+        quizTiles,
+        lastRoll: s.diceHistory?.last,
+        lastTeamRoll: s.diceHistory?.byTeam[s.currentTeam],
+      });
     }
     const online = type === "roll" || type === "hostRoll";
     const label = type === "hostRoll" ? "主持人代投" : type === "hostDice" ? "主持人指定点数" : online ? "线上投骰" : "上海SSC实体骰子";
     checkpoint(s, label);
+    s.diceHistory ??= { last: null, byTeam: {} };
+    s.diceHistory.last = value;
+    s.diceHistory.byTeam[s.currentTeam] = value;
     s.dice = {
       value,
       source: online ? "online" : "physical",
