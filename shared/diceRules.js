@@ -1,12 +1,14 @@
 export const ACTIVITY_DICE_WEIGHTS = Object.freeze([10, 12, 16, 22, 22, 18]);
 
-export function activityDiceWeights({ position, quizTiles, lastRoll, lastTeamRoll }) {
+export function activityDiceWeights({ position, quizTiles, quizCount = 0, lastRoll, lastTeamRoll, priorTeamRoll }) {
+  const quizWeight = quizCount === 0 ? 32 : quizCount === 1 ? 4 : 1;
   return ACTIVITY_DICE_WEIGHTS.map((base, index) => {
     const value = index + 1;
-    const boost = quizTiles.includes(position + value) ? 4 : 1;
+    const landingWeight = quizTiles.includes(position + value) ? quizWeight : 8;
     // Stacking both penalties also covers a team following its own previous roll.
-    const repeatPenalty = (value === lastRoll ? 4 : 1) * (value === lastTeamRoll ? 2 : 1);
-    return base * boost * (8 / repeatPenalty);
+    const alternate = value === priorTeamRoll && value !== lastTeamRoll;
+    const repeatPenalty = (value === lastRoll ? 4 : 1) * (value === lastTeamRoll ? 2 : 1) * (alternate ? 2 : 1);
+    return base * landingWeight * (8 / repeatPenalty);
   });
 }
 

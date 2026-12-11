@@ -11,7 +11,20 @@ import { EVENT_ROOM_CODE, LEGACY_ROOM_CODE, PREVIEW_ROOM_CODE } from "../shared/
 
 const host = { role: "host" };
 const player = (id) => ({ role: "player", playerId: id });
-test("host-only roster rejects self-assignment and unauthorized rolls, persists through rounds and resets, and clears invalid members", () => {
+test("the first turn on an ordinary tile does not open a quiz", () => {
+  const s = newRoom(PREVIEW_ROOM_CODE, "hosthash");
+  const now = Date.now();
+  command(s, host, "start", {}, now);
+  command(s, host, "hostDice", { team: "east", turnId: s.turnId, value: 1 }, now);
+  tick(s, s.transitionAt);
+  tick(s, s.transitionAt);
+  assert.equal(s.teams.east.position, 1);
+  assert.equal(s.phase, "turn_complete");
+  assert.throws(() => command(s, host, "startQuiz"), /待答题格/);
+  assert.deepEqual(s.quizTeams, {});
+});
+
+test("host-only roster rejects self-assignment and unauthorized rolls, persists through rounds and clears on restart of the game, and clears invalid members", () => {
   const s = newRoom(PREVIEW_ROOM_CODE, "hosthash");
   assert.equal(s.settings.hostOnlyRepresentatives, true);
   assert.equal(EVENT_ROOM_CODE, "261218");
@@ -33,20 +46,50 @@ test("host-only roster rejects self-assignment and unauthorized rolls, persists 
       for (const type of ["claimRepresentative", "assignRepresentative"])
         assert.throws(() => command(s, player(id), type, { playerId: id }), /主持人指定/);
       assert.throws(() => command(s, player(id === "east" ? "central" : "east"), "roll"), /指定代表/);
-      command(s, player(id), "roll", {}, Date.now(), () => 1);
+      command(s, player(id), "roll", {}, Date.now(), () => 4);
       assert.throws(() => command(s, host, "setTeamRepresentative", { team: id, playerId: null }), /投骰前/);
-    } else command(s, host, "physicalDice", { value: 1 });
-    for (let i = 0; i < 10 && s.phase !== "turn_complete"; i++) tick(s, s.transitionAt);
+    } else command(s, host, "physicalDice", { value: 4 });
+    for (let i = 0; i < 10 && s.transitionAt; i++) tick(s, s.transitionAt);
+    assert.equal(s.phase, "quiz_ready");
+    assert.equal(s.teams[id].position, 4);
+    command(s, host, "startQuiz");
+    command(s, host, "closeQuiz");
+    command(s, host, "reveal");
+    tick(s, s.transitionAt);
     assert.equal(s.phase, "turn_complete");
     command(s, host, "next");
   }
   assert.equal(s.currentTeam, "east");
   assert.equal(s.round, 2);
   assert.equal(s.teams.east.representativeId, "east");
+  command(s, player("east"), "roll", {}, Date.now(), () => 4);
+  for (let i = 0; i < 10 && s.transitionAt; i++) tick(s, s.transitionAt);
+  assert.equal(s.teams.east.position, 8);
+  assert.equal(s.phase, "quiz_ready");
+  command(s, host, "startQuiz");
+  command(s, host, "closeQuiz");
+  command(s, host, "reveal");
+  tick(s, s.transitionAt);
+  for (const team of TEAM_ORDER.slice(1)) {
+    command(s, host, "next");
+    command(s, host, "hostDice", { team, turnId: s.turnId, value: 1 });
+    for (let i = 0; i < 10 && s.transitionAt; i++) tick(s, s.transitionAt);
+    assert.equal(s.phase, "turn_complete");
+  }
+  command(s, host, "next");
+  command(s, player("east"), "roll", {}, Date.now(), () => 4);
+  for (let i = 0; i < 10 && s.transitionAt; i++) tick(s, s.transitionAt);
+  assert.equal(s.teams.east.position, 12);
+  assert.equal(s.phase, "quiz_ready");
+  command(s, host, "startQuiz");
+  assert.equal(s.quizTeams.east, 3);
+  assert.equal(s.events.filter(({ type }) => type === "quiz_start").length, 7);
   command(s, host, "reset", { confirm: s.code });
   assert.equal(s.teams.east.position, 0);
-  assert.equal(s.teams.east.representativeId, "east");
-  assert.equal(s.representativeRoster.east, "east");
+  assert.equal(s.teams.east.representativeId, null);
+  assert.deepEqual(s.representativeRoster, {});
+  assert.deepEqual(s.events.map((event) => event.type), ["reset"]);
+  assert.equal(Object.keys(s.players).length, 5);
   assert.equal(publicState(s, player("east")).representativeRoster, undefined);
   command(s, host, "removePlayer", { playerId: "east" });
   assert.equal(s.teams.east.representativeId, null);

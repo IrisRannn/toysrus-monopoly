@@ -87,7 +87,7 @@ export default function Host() {
       alert("房间号不正确，游戏未重新开始。");
       return;
     }
-    if (confirm("再次确认：棋子将回到起点，本局答题和排名将清空。员工、题库、出场顺序和音频设置会保留，并返回等待开场。确定重新开始游戏？"))
+    if (confirm("再次确认：棋子将回到起点，投骰代表、答题记录、排名和房间历史将清空。员工、题库、出场顺序和音频设置会保留。确定重新开始游戏？"))
       void game.cmd("reset", { confirm: s.code });
   };
   const exportFile = async (kind: string, name: string) => {
@@ -338,7 +338,7 @@ export default function Host() {
               <section className="panel">
                 <h2>现场设置</h2>
                 <p className="muted">
-                  自动投骰会降低重复点数的概率，并让尚未答题的队伍更容易走到有题可答的格子。上海SSC按实体点数录入。
+                  自动投骰优先照顾尚未答题的队伍，答过一题后降低落到答题格的概率，答过两题后进一步降低。平票换题另算。实际落到答题格仍按规则开题，上海SSC按实体点数录入。
                 </p>
                 <label className="inline-label">
                   <span>答题时间（秒）</span>
@@ -555,7 +555,7 @@ export default function Host() {
         <section className="danger-zone host-restart-zone" aria-label="游戏重开设置">
           <div>
             <h3>重新开始本场游戏</h3>
-            <p>棋子回到起点，清空本局答题和排名；保留员工、题库、出场顺序和音频设置，返回等待开场。</p>
+            <p>棋子回到起点，清空投骰代表、答题记录、排名和房间历史；保留员工、题库、出场顺序和音频设置。</p>
           </div>
           <button className="danger" disabled={disabled} onClick={restartGame}>
             重新开始游戏
@@ -1176,7 +1176,7 @@ function PrizeManager({
       <section className="panel">
         <h2>周年大奖 · 抽奖资格</h2>
         <div className="prize-summary">
-          {PRIZE_SETTINGS.map((prize) => <div key={prize.name}><b>{prize.name}</b><strong>{prize.valueLabel} <small>× {prize.quantity}{prize.quantityUnit}</small></strong><span>{prize.rangeLabel}</span></div>)}
+          {PRIZE_SETTINGS.map((prize) => <div key={prize.name}><b>{prize.name}</b><strong>{prize.valueLabel ? <>{prize.valueLabel} <small>× {prize.quantity}{prize.quantityUnit}</small></> : `${prize.quantity}${prize.quantityUnit}`}</strong><span>{prize.rangeLabel}</span></div>)}
         </div>
         {s.status !== "finished" ? (
           <p className="notice">游戏结束后生成候选员工名单，不执行额外抽奖。</p>

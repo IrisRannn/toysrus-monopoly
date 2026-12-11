@@ -17,12 +17,13 @@ function simulate(adaptive) {
     return seed / 2 ** 32;
   };
   const opportunities = TEAM_ORDER.map(() => 0);
-  let allTeams = 0, allOnlineTeams = 0, turns = 0, unfinished = 0;
+  let allTeams = 0, allOnlineTeams = 0, turns = 0, unfinished = 0, onlineTeamsOverTwo = 0;
   let adjacentRolls = 0, adjacentRepeats = 0, teamRolls = 0, teamRepeats = 0;
   for (let game = 0; game < games; game++) {
     const positions = TEAM_ORDER.map(() => 0);
-    const quizSeen = TEAM_ORDER.map(() => false);
+    const quizCounts = TEAM_ORDER.map(() => 0);
     const lastTeamRolls = [];
+    const priorTeamRolls = [];
     let lastRoll, finished = false;
     for (let turn = 0; !finished && turn < 100; turn++) {
       const team = turn % TEAM_ORDER.length;
@@ -30,9 +31,11 @@ function simulate(adaptive) {
       const lastTeamRoll = lastTeamRolls[team];
       const weights = !online ? physicalWeights : adaptive ? activityDiceWeights({
         position: positions[team],
-        quizTiles: quizSeen[team] ? [] : QUIZ_TILES,
+        quizTiles: QUIZ_TILES,
+        quizCount: quizCounts[team],
         lastRoll,
         lastTeamRoll,
+        priorTeamRoll: priorTeamRolls[team],
       }) : previousWeights;
       const total = weights.reduce((sum, weight) => sum + weight, 0);
       const roll = dieFromTicket(Math.floor(random() * total), weights);
@@ -44,11 +47,12 @@ function simulate(adaptive) {
         teamRolls++;
         teamRepeats += Number(roll === lastTeamRoll);
       }
+      priorTeamRolls[team] = lastTeamRoll;
       lastRoll = lastTeamRolls[team] = roll;
       let position = clampPosition(positions[team] + roll);
       const tile = landing(position);
       if (tile.type === "quiz") {
-        quizSeen[team] = true;
+        quizCounts[team]++;
         if (random() < accuracy) position = tile.id === 15 ? 20 : clampPosition(position + tile.effect);
       } else if (tile.type === "reward" || tile.type === "penalty") {
         position = clampPosition(position + tile.effect);
@@ -57,15 +61,18 @@ function simulate(adaptive) {
       turns++;
       finished = position === 20;
     }
-    for (const [team, seen] of quizSeen.entries()) opportunities[team] += Number(seen);
-    allTeams += Number(quizSeen.every(Boolean));
-    allOnlineTeams += Number(quizSeen.slice(0, -1).every(Boolean));
+    for (const [team, count] of quizCounts.entries()) opportunities[team] += Number(count > 0);
+    const onlineCounts = quizCounts.slice(0, -1);
+    onlineTeamsOverTwo += onlineCounts.filter((count) => count > 2).length;
+    allTeams += Number(quizCounts.every(Boolean));
+    allOnlineTeams += Number(onlineCounts.every(Boolean));
     unfinished += Number(!finished);
   }
   return {
     quizOpportunityPercent: Object.fromEntries(TEAM_ORDER.map((team, i) => [team, percent(opportunities[i], games)])),
     allTeamsQuizPercent: percent(allTeams, games),
     allOnlineTeamsQuizPercent: percent(allOnlineTeams, games),
+    onlineTeamOverTwoQuizzesPercent: percent(onlineTeamsOverTwo, games * (TEAM_ORDER.length - 1)),
     repeatPreviousRollPercent: percent(adjacentRepeats, adjacentRolls),
     repeatOwnPreviousRollPercent: percent(teamRepeats, teamRolls),
     meanTurns: Number((turns / games).toFixed(2)),

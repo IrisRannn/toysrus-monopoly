@@ -130,6 +130,15 @@ test(
         Object.keys((await restored.read(code)).quiz.answers).length,
         10,
       );
+      await restored.mutate(code, (s) => command(s, host, "reset", { confirm: code }));
+      const reset = await restored.read(code);
+      assert.equal(Object.keys(reset.players).length, 11);
+      assert.equal(reset.quiz, null);
+      assert.deepEqual(reset.events.map(({ type }) => type), ["reset"]);
+      for (const [table, expected] of [["answers", 0], ["game_events", 1], ["game_turns", 1]]) {
+        const { rows } = await pool.query(`SELECT count(*)::int AS count FROM ${schema}.${table} WHERE room_code=$1`, [code]);
+        assert.equal(rows[0].count, expected);
+      }
       await restored.close();
     } finally {
       if (!firstClosed) await first.close();

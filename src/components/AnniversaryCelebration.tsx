@@ -39,7 +39,7 @@ export default function AnniversaryCelebration({ state: s }: { state: GameState 
       </div>
       <p className="ceremony-prize-note">最终排名决定抽奖名额，第一名抽奖名额最多</p>
       <div className="ceremony-prizes" aria-label="抽奖奖项与名额">
-        {PRIZE_SETTINGS.map((prize) => <div key={prize.name}><b>{prize.name}</b><strong>{prize.valueLabel} <em>× {prize.quantity}{prize.quantityUnit}</em></strong><span>{prize.rangeLabel}</span></div>)}
+        {PRIZE_SETTINGS.map((prize) => <div key={prize.name}><b>{prize.name}</b><strong>{prize.valueLabel ? <>{prize.valueLabel} <em>× {prize.quantity}{prize.quantityUnit}</em></> : `${prize.quantity}${prize.quantityUnit}`}</strong><span>{prize.rangeLabel}</span></div>)}
       </div>
       {s.prizes?.needsConfirmation && <p className="ceremony-tie-note">存在并列排名，相关队伍的抽奖资格等待主持人确认。</p>}
     </> : <div className="victory-moment" role="status">

@@ -607,7 +607,7 @@ test("empty question banks never fabricate questions; resets require room confir
   assert.equal(Object.keys(s.players).length, 5);
   const used = toQuiz();
   command(used, host, "reset", { confirm: used.code }, NOW);
-  assert.equal(publicState(used, host).questionUsage.length, 1);
+  assert.equal(publicState(used, host).questionUsage.length, 0);
 });
 
 test("approved built-in bank loads in every new room, deduplicates 20 source rows, and uses a shared pool", () => {
@@ -715,7 +715,7 @@ test("lottery ranges respect ranks and tie confirmation, preserve every active e
     [1, 3, 80],
   );
   assert.equal(c.prizes[2].name, "20周年纪念奖品");
-  assert.equal(c.prizes[2].valueLabel, "商品部赞助");
+  assert.equal(c.prizes[2].valueLabel, "");
   assert.equal(c.prizes[2].value, null);
   assert.deepEqual(
     c.prizes.map((p) => p.players.length),

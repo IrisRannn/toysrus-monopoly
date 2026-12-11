@@ -213,9 +213,18 @@ export function upgradeFirstWinner(s, now = Date.now()) {
   if (s.phase === "moving" && s.teams[s.currentTeam].finishOrder === 1) return false;
   return celebrateFirstWinner(s, now);
 }
+function teamQuizCount(s) {
+  const count = s.quizTeams?.[s.currentTeam];
+  if (typeof count === "number") return count;
+  // Rooms saved before the counter used a boolean. Recover the actual count.
+  if (!count) return 0;
+  const start = s.events.findLastIndex(({ type }) => type === "reset");
+  return Math.max(1, s.events.slice(start + 1).filter(({ type, team, revote, text }) =>
+    type === "quiz_start" && team === s.currentTeam && !(revote ?? text?.startsWith("换题加赛"))).length);
+}
 function startBallot(s, question, seconds, now, actor = "host", firstRound = null) {
   s.quizTeams ??= {};
-  s.quizTeams[s.currentTeam] = true;
+  if (!firstRound) s.quizTeams[s.currentTeam] = teamQuizCount(s) + 1;
   s.quiz = {
     id: randomUUID(),
     tile: s.teams[s.currentTeam].position,
@@ -237,6 +246,7 @@ function startBallot(s, question, seconds, now, actor = "host", firstRound = nul
   s.undo = null;
   event(s, "quiz_start", `${firstRound ? "换题加赛" : "开始答题"} · ${question.text} · ${seconds}秒`, actor, {
     questionId: question.id,
+    revote: !!firstRound,
     tile: s.quiz.tile,
     team: s.currentTeam,
     round: s.round,
@@ -579,7 +589,9 @@ export function command(
     Object.assign(s, freshGame());
     s.order = order;
     s.currentTeam = order[0];
-    for (const id of TEAM_ORDER) s.teams[id].representativeId = rosterRepresentative(s, id);
+    s.representativeRoster = {};
+    s.events = [];
+    s.gameResetId = randomUUID();
     s.undo = null;
     record(s, "reset", "主持人重置游戏，保留员工与题库");
   } else if (type === "end") {
@@ -656,20 +668,25 @@ export function command(
         requireThat(s.currentTeam !== "shanghai", "上海SSC不能线上投骰");
       }
       const position = current().position;
-      const quizTiles = s.quizTeams?.[s.currentTeam] ? [] : QUIZ_TILES.filter(
+      const quizTiles = QUIZ_TILES.filter(
         (tile) => tile > position && tile <= position + 6 && availableQuestions(s, tile).length > 0,
       );
       value = rng({
         position,
         quizTiles,
+        quizCount: teamQuizCount(s),
         lastRoll: s.diceHistory?.last,
         lastTeamRoll: s.diceHistory?.byTeam[s.currentTeam],
+        priorTeamRoll: s.diceHistory?.priorByTeam?.[s.currentTeam],
       });
     }
     const online = type === "roll" || type === "hostRoll";
     const label = type === "hostRoll" ? "主持人代投" : type === "hostDice" ? "主持人指定点数" : online ? "线上投骰" : "上海SSC实体骰子";
     checkpoint(s, label);
     s.diceHistory ??= { last: null, byTeam: {} };
+    s.diceHistory.priorByTeam ??= {};
+    const lastTeamRoll = s.diceHistory.byTeam[s.currentTeam];
+    if (lastTeamRoll !== undefined) s.diceHistory.priorByTeam[s.currentTeam] = lastTeamRoll;
     s.diceHistory.last = value;
     s.diceHistory.byTeam[s.currentTeam] = value;
     s.dice = {
@@ -700,6 +717,7 @@ export function command(
     hostOnly();
     running();
     requireThat(s.phase === "quiz_ready", "当前未停在待答题格");
+    requireThat(QUIZ_TILES.includes(current().position), "棋子须落在答题格才可开题");
     const available = availableQuestions(s, current().position);
     requireThat(
       available.length > 0,

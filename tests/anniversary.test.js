@@ -31,6 +31,7 @@ test("a 2-, 3- or 4-way top tie containing the answer starts one fresh four-opti
     vote(s, initial);
     tick(s, now + 30000);
     assert.equal(s.phase, "answering");
+    assert.equal(s.quizTeams.east, 1);
     assert.equal(s.quiz.revote, true);
     assert.equal(s.quiz.endsAt, now + 60000);
     assert.notEqual(s.quiz.id, originalQuiz);

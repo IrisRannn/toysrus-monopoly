@@ -14,6 +14,8 @@ const projections = [
   "game_events",
   "game_turns",
 ];
+const gameHistoryTables = ["answers", "game_events", "game_turns"];
+const wasReset = (next, previous) => next.gameResetId !== previous?.gameResetId;
 export const sqliteSchema = `
 CREATE TABLE IF NOT EXISTS game_rooms (code TEXT PRIMARY KEY, version INTEGER NOT NULL, state TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS teams (id TEXT PRIMARY KEY, room_code TEXT NOT NULL, data TEXT NOT NULL);
@@ -126,7 +128,8 @@ function differences(s, before) {
     out = [];
   for (const table of projections) {
     const old = new Map(
-      (beforeRows[table] || []).map(([id, row]) => [id, encoded(row)]),
+      (wasReset(s, before) && gameHistoryTables.includes(table) ? [] : beforeRows[table] || [])
+        .map(([id, row]) => [id, encoded(row)]),
     );
     for (const [id, row] of afterRows[table])
       if (encoded(row) !== old.get(id))
@@ -140,6 +143,9 @@ function differences(s, before) {
   return out;
 }
 async function writePostgresProjections(client, schema, next, previous, audits) {
+  if (wasReset(next, previous))
+    for (const table of gameHistoryTables)
+      await client.query(`DELETE FROM ${schema}.${table} WHERE room_code=$1`, [next.code]);
   const changes = differences(next, previous);
   for (const table of projections) {
     const rows = changes.filter(([name, , data]) => name === table && data !== null);
@@ -292,7 +298,7 @@ export async function createStore({
             if (next) {
               next.version = (current?.version ?? 0) + 1;
               const existing = new Set((current?.events || []).map((e) => e.id));
-              const before = auditState(current), after = auditState(next);
+              const before = wasReset(next, current) ? null : auditState(current), after = auditState(next);
               for (const event of next.events)
                 if (!existing.has(event.id)) audits.set(event.id, { before, after });
               current = next;
@@ -607,6 +613,9 @@ export async function createStore({
             "INSERT INTO game_rooms(code,version,state) VALUES(?,?,?) ON CONFLICT(code) DO UPDATE SET version=excluded.version,state=excluded.state",
             [code, next.version, stateJson],
           );
+          if (wasReset(next, before))
+            for (const table of gameHistoryTables)
+              db.run(`DELETE FROM ${table} WHERE room_code=?`, [code]);
           for (const [table, id, row] of differences(next, before)) {
             if (row === null)
               db.run(`DELETE FROM ${table} WHERE id=? AND room_code=?`, [
@@ -620,7 +629,7 @@ export async function createStore({
                   id,
                   code,
                   encoded(row),
-                  encoded(auditState(before)),
+                  encoded(wasReset(next, before) ? null : auditState(before)),
                   encoded(auditState(next)),
                 ],
               );

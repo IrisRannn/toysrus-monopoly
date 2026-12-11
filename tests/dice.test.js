@@ -10,8 +10,8 @@ test("all six numbers remain possible and tickets follow their configured weight
   for (const bad of [-1, 100, 0.5, NaN, Infinity]) assert.throws(() => dieFromTicket(bad), RangeError);
 });
 test("unplayed quiz targets are favored and previous numbers have smaller chances", () => {
-  const weights = (lastRoll, lastTeamRoll) => activityDiceWeights({
-    position: 0, quizTiles: [4], lastRoll, lastTeamRoll,
+  const weights = (lastRoll, lastTeamRoll, priorTeamRoll) => activityDiceWeights({
+    position: 0, quizTiles: [4], lastRoll, lastTeamRoll, priorTeamRoll,
   });
   const base = weights();
   assert.equal(base[3], 4 * base[4]);
@@ -19,7 +19,14 @@ test("unplayed quiz targets are favored and previous numbers have smaller chance
   assert.equal(adjusted[3], base[3] / 4);
   assert.equal(adjusted[4], base[4] / 2);
   assert.equal(weights(4, 4)[3], base[3] / 8);
+  assert.equal(weights(6, 5, 4)[3], base[3] / 2);
+  assert.equal(weights(6, 4, 4)[3], base[3] / 2);
   assert(adjusted.every((weight) => weight > 0));
+  const afterQuiz = (quizCount) => activityDiceWeights({ position: 0, quizTiles: [4], quizCount });
+  assert.equal(afterQuiz(1)[3], base[3] / 8);
+  assert.equal(afterQuiz(2)[3], base[3] / 32);
+  assert.equal(afterQuiz(2)[4], base[4]);
+  assert(afterQuiz(2).every((weight) => weight > 0));
   const draws = adjusted.map(() => 0);
   for (let ticket = 0; ticket < adjusted.reduce((a, b) => a + b); ticket++)
     draws[dieFromTicket(ticket, adjusted) - 1]++;
@@ -39,7 +46,7 @@ test("dice context tracks the current team and restores history after cancel or 
   s.players.rep = { id: "rep", team: "east", nickname: "代表" };
   s.teams.east.representativeId = "rep";
   command(s, { role: "player", playerId: "rep" }, "roll", {}, 1000, (context) => {
-    assert.deepEqual(context, { position: 10, quizTiles: [], lastRoll: 5, lastTeamRoll: 6 });
+    assert.deepEqual(context, { position: 10, quizTiles: [], quizCount: 0, lastRoll: 5, lastTeamRoll: 6, priorTeamRoll: undefined });
     return 3;
   });
   assert.equal(s.diceHistory.byTeam.east, 3);
@@ -59,7 +66,7 @@ test("starting a quiz records the team's opportunity for the current game only",
   for (let i = 0; i < 3; i++) tick(s, s.transitionAt);
   assert.equal(s.phase, "quiz_ready");
   command(s, host, "startQuiz");
-  assert.deepEqual(s.quizTeams, { east: true });
+  assert.deepEqual(s.quizTeams, { east: 1 });
 });
 test("Shanghai physical dice stay literal", () => {
   const s = newRoom("123456", "host");
