@@ -14,7 +14,7 @@ const projections = [
   "game_events",
   "game_turns",
 ];
-const gameHistoryTables = ["answers", "game_events", "game_turns"];
+const gameResetTables = ["players", "answers", "game_events", "game_turns"];
 const wasReset = (next, previous) => next.gameResetId !== previous?.gameResetId;
 export const sqliteSchema = `
 CREATE TABLE IF NOT EXISTS game_rooms (code TEXT PRIMARY KEY, version INTEGER NOT NULL, state TEXT NOT NULL);
@@ -128,7 +128,7 @@ function differences(s, before) {
     out = [];
   for (const table of projections) {
     const old = new Map(
-      (wasReset(s, before) && gameHistoryTables.includes(table) ? [] : beforeRows[table] || [])
+      (wasReset(s, before) && gameResetTables.includes(table) ? [] : beforeRows[table] || [])
         .map(([id, row]) => [id, encoded(row)]),
     );
     for (const [id, row] of afterRows[table])
@@ -144,7 +144,7 @@ function differences(s, before) {
 }
 async function writePostgresProjections(client, schema, next, previous, audits) {
   if (wasReset(next, previous))
-    for (const table of gameHistoryTables)
+    for (const table of gameResetTables)
       await client.query(`DELETE FROM ${schema}.${table} WHERE room_code=$1`, [next.code]);
   const changes = differences(next, previous);
   for (const table of projections) {
@@ -614,7 +614,7 @@ export async function createStore({
             [code, next.version, stateJson],
           );
           if (wasReset(next, before))
-            for (const table of gameHistoryTables)
+            for (const table of gameResetTables)
               db.run(`DELETE FROM ${table} WHERE room_code=?`, [code]);
           for (const [table, id, row] of differences(next, before)) {
             if (row === null)

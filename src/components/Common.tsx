@@ -50,7 +50,7 @@ export function RoomForm({ role }: { role: "host" | "player" | "screen" }) {
   const preview = isPreviewRoute();
   const [room, setRoom] = useState(() => initialRoom() || EVENT_ROOM_CODE),
     [name, setName] = useState(""),
-    [team, setTeam] = useState<TeamId>("east"),
+    [team, setTeam] = useState<TeamId | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   async function enter(create = false) {
@@ -65,6 +65,7 @@ export function RoomForm({ role }: { role: "host" | "player" | "screen" }) {
         );
         saveSession(result.code, "host", result.token);
       } else if (role === "player") {
+        if (!team) throw new Error("请选择所属队伍");
         const result = await request(`/api/rooms/${room}/players`, "POST", {
           nickname: name,
           team,

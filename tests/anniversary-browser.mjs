@@ -50,8 +50,8 @@ try {
     const response = await host.request.post(base + `/api/rooms/${EVENT_ROOM_CODE}/commands`, { headers, data: { type, payload } });
     assert(response.ok(), await response.text());
   };
-  const join = async (nickname, team, route = "/player") => {
-    const p = await page({ width: 844, height: 390 });
+  const join = async (nickname, team, route = "/player", existingPage) => {
+    const p = existingPage ?? await page({ width: 844, height: 390 });
     // A previously remembered room must not override the new official default.
     await p.goto(base + "/");
     await p.evaluate((room) => localStorage.setItem("monopoly:lastRoom", room), LEGACY_ROOM_CODE);
@@ -147,6 +147,12 @@ try {
 
   // Use the genuine physical-dice path to start a deterministic memory question.
   await command("reset", { confirm: EVENT_ROOM_CODE });
+  for (const [p, nickname, team] of [[east, "东区观众", "东区"], [north, "北区观众", "北区"], [first, "上海答题甲", "上海SSC"], [second, "上海答题乙", "上海SSC"]]) {
+    const input = p.getByPlaceholder("怎么称呼你？");
+    await input.waitFor();
+    assert.equal(await input.inputValue(), "");
+    await join(nickname, team, "/player", p);
+  }
   await command("setOrder", { order: ["shanghai", "east", "central", "north", "west"] });
   await command("saveQuestion", { id: "browser-public-question", tile: 0, text: "全员观看验收题：请选择甲", options: { A: "甲", B: "乙", C: "丙", D: "丁" }, answer: "A", explanation: "揭晓后才公开的解析" });
   await command("saveQuestion", { id: "browser-replacement-question", tile: 0, text: "换题加赛验收题：请选择新甲", options: { A: "新甲", B: "新乙", C: "新丙", D: "新丁" }, answer: "A", explanation: "揭晓后才公开的解析" });
@@ -258,12 +264,14 @@ try {
   await restart.scrollIntoViewIfNeeded();
   await host.screenshot({ path: path.join(output, "host-restart-separated.png") });
   await resetDialogs([["prompt", EVENT_ROOM_CODE], ["confirm", ""]]);
-  await waitText(east.locator(".experience-turn"), "等待主持人开场");
+  await east.getByPlaceholder("怎么称呼你？").waitFor();
   const restarted = await store.read(EVENT_ROOM_CODE);
   assert.equal(restarted.status, "waiting");
   assert.equal(restarted.quiz, null);
   assert(Object.values(restarted.teams).every((team) => team.position === 0 && team.finishOrder === null));
-  for (const key of ["players", "questions", "audio", "settings", "representativeRoster"])
+  assert.deepEqual(restarted.players, {});
+  assert.deepEqual(restarted.representativeRoster, {});
+  for (const key of ["questions", "audio", "settings"])
     assert.deepEqual(restarted[key], beforeRestart[key]);
   assert.equal(await east.getByText(/记忆大考验全员可见|答题时所有人都能观看/).count(), 0);
   await host.setViewportSize({ width: 390, height: 844 });
@@ -272,6 +280,12 @@ try {
   assert(await host.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await host.screenshot({ path: path.join(output, "host-restart-mobile.png") });
   await host.setViewportSize({ width: 1440, height: 1000 });
+  for (const [p, nickname, team] of [[east, "东区观众", "东区"], [north, "北区观众", "北区"], [first, "上海答题甲", "上海SSC"], [second, "上海答题乙", "上海SSC"]]) {
+    const input = p.getByPlaceholder("怎么称呼你？");
+    await input.waitFor();
+    assert.equal(await input.inputValue(), "");
+    await join(nickname, team, "/player", p);
+  }
   for (const [team, position] of [["shanghai", 19], ["east", 16], ["central", 13], ["north", 11], ["west", 9]])
     await command("manualMove", { team, position, reason: "颁奖验收" });
   await command("setOrder", { order: ["shanghai", "east", "central", "north", "west"] });
@@ -302,13 +316,13 @@ try {
     assert.equal(await p.locator(".podium-entry").count(), 5);
     assert((await p.locator(".ceremony-prizes").innerText()).includes("× 3名"));
     const prizeText = await p.locator(".ceremony-prizes").innerText();
-    assert(prizeText.includes("20周年纪念奖品") && prizeText.includes("商品部赞助") && prizeText.includes("80份"));
+    assert(prizeText.includes("20周年纪念奖品") && !prizeText.includes("商品部赞助") && prizeText.includes("80份"));
     assert(!prizeText.includes("三等奖") && !prizeText.includes("120"));
   }
   assert.equal((await store.read(EVENT_ROOM_CODE)).status, "finished");
   const candidateExport = await host.request.get(base + `/api/rooms/${EVENT_ROOM_CODE}/export/prizes`, { headers });
   assert.equal(candidateExport.status(), 200);
-  assert(/20周年纪念奖品.*商品部赞助.*80/.test(await candidateExport.text()));
+  assert(/20周年纪念奖品.*80/.test(await candidateExport.text()));
   await screen.waitForTimeout(1300);
   for (const p of [screen, east, north]) {
     assert(await p.evaluate(() => {
@@ -321,7 +335,7 @@ try {
   await north.screenshot({ path: path.join(output, "awards-player-portrait.png") });
   assert.deepEqual(errors, []);
   console.log("PASS all-team live question and option counts, private answers, same-team-only votes, replacement votes, cutoff, reveal, landscape and portrait");
-  console.log("PASS separated restart controls, cancel and wrong-room protection, confirmed reset preserving employees, questions and audio, mobile access and clean player copy");
+  console.log("PASS separated restart controls, cancel and wrong-room protection, confirmed reset requiring fresh player registration and preserving questions and audio, mobile access and clean player copy");
   console.log("PASS one fresh four-option replacement, no reward for a second tie, first-winner freeze, one-time victory sound, silent late join, host-controlled five-team awards and three second prizes");
   console.log(`Screenshots: ${output}`);
 } finally {

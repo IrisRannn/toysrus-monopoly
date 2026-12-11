@@ -650,6 +650,47 @@ test("a broadcast read before a player joins cannot revoke their new socket", as
   }
 });
 
+test("restarting a game revokes live and saved player identities and allows a fresh registration", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "monopoly-reset-players-"));
+  const app = await fixture(path.join(directory, "state.sqlite"));
+  const sockets = [];
+  try {
+    const room = (await api(app.url, "/api/rooms", {})).body;
+    const path = `/api/rooms/${room.code}`;
+    const register = (nickname, team) => api(app.url, path + "/players", { nickname, team });
+    const first = (await register("上一局", "east")).body;
+    const connect = (token) => {
+      const socket = io(app.url, { auth: { room: room.code, role: "player", token },
+        autoConnect: false, reconnection: false, transports: ["websocket"] });
+      sockets.push(socket);
+      return socket;
+    };
+    const active = connect(first.token);
+    const opened = waitState(active, (state) => state.me?.id === first.playerId);
+    active.connect();
+    await opened;
+    const revoked = new Promise((resolve) => active.once("session:revoked", resolve));
+    assert.equal((await api(app.url, path + "/commands", { type: "reset", payload: { confirm: room.code } }, room.token)).status, 200);
+    await revoked;
+    assert.equal((await api(app.url, path + "/state", undefined, first.token, "player")).status, 401);
+    const stale = connect(first.token);
+    const rejected = new Promise((resolve) => stale.once("connect_error", resolve));
+    stale.connect();
+    assert.equal((await rejected).data.status, 401);
+    const fresh = (await register("新一局", "west")).body;
+    assert.notEqual(fresh.playerId, first.playerId);
+    const view = (await api(app.url, path + "/state", undefined, fresh.token, "player")).body;
+    assert.equal(view.me.nickname, "新一局");
+    assert.equal(view.me.team, "west");
+    assert.equal(view.teams.east.members, 0);
+    assert.equal(view.teams.west.members, 1);
+  } finally {
+    for (const socket of sockets) socket.disconnect();
+    await app.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("revoking one player updates every remaining connection online count", async () => {
   const directory = await fs.mkdtemp(
     path.join(os.tmpdir(), "monopoly-presence-"),

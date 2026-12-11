@@ -56,6 +56,14 @@ try {
   const room = await post("/api/rooms", {}),
     host = await connect({ room: room.code, role: "host", token: room.token });
   await connect({ room: room.code, role: "screen" });
+  const hostCommand = async (type, payload = {}) => {
+    const r = await host
+      .timeout(8000)
+      .emitWithAck("command", { type, payload });
+    if (!r.ok) throw Error(r.error);
+  };
+  // The seed is a private temporary copy; the fixed event room may already be running.
+  await hostCommand("reset", { confirm: room.code });
   for (let i = 0; i < 4; i++) {
     const player = await post(`/api/rooms/${room.code}/players`, {
       team: "shanghai",
@@ -65,14 +73,6 @@ try {
       await connect({ room: room.code, role: "player", token: player.token }),
     );
   }
-  const hostCommand = async (type, payload = {}) => {
-    const r = await host
-      .timeout(8000)
-      .emitWithAck("command", { type, payload });
-    if (!r.ok) throw Error(r.error);
-  };
-  // The seed is a private temporary copy; the fixed event room may already be running.
-  await hostCommand("reset", { confirm: room.code });
   await hostCommand("setOrder", {
     order: ["shanghai", "east", "central", "north", "west"],
   });

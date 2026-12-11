@@ -89,14 +89,9 @@ test("host-only roster rejects self-assignment and unauthorized rolls, persists 
   assert.equal(s.teams.east.representativeId, null);
   assert.deepEqual(s.representativeRoster, {});
   assert.deepEqual(s.events.map((event) => event.type), ["reset"]);
-  assert.equal(Object.keys(s.players).length, 5);
+  assert.equal(Object.keys(s.players).length, 0);
   assert.equal(publicState(s, player("east")).representativeRoster, undefined);
-  command(s, host, "removePlayer", { playerId: "east" });
-  assert.equal(s.teams.east.representativeId, null);
-  assert.equal(s.representativeRoster.east, undefined);
-  command(s, host, "changePlayerTeam", { playerId: "central", team: "west" });
-  assert.equal(s.teams.central.representativeId, null);
-  assert.equal(s.representativeRoster.central, undefined);
+  assert.throws(() => command(s, player("east"), "roll"), /无操作权限/);
 });
 
 test("official room can be joined first, remains isolated from 261219, and retains host roster across restart without exposing the question bank", async () => {

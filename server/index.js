@@ -520,7 +520,9 @@ export async function createApp(options = {}) {
       socket.data = { code: room, actor, credential, lastVersion: state.version };
       next();
     } catch (e) {
-      next(new Error(e.message));
+      const error = new Error(e.message);
+      if (e instanceof GameError) error.data = { status: e.status };
+      next(error);
     }
   });
   io.on("connection", (socket) => {

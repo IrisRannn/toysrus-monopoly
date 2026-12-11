@@ -590,10 +590,11 @@ export function command(
     s.order = order;
     s.currentTeam = order[0];
     s.representativeRoster = {};
+    s.players = {};
     s.events = [];
     s.gameResetId = randomUUID();
     s.undo = null;
-    record(s, "reset", "主持人重置游戏，保留员工与题库");
+    record(s, "reset", "主持人重开游戏，玩家须重新登记");
   } else if (type === "end") {
     hostOnly();
     requireThat(["running", "paused", "champion"].includes(s.status), "游戏未进行");

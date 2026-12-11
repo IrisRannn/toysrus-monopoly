@@ -87,7 +87,7 @@ export default function Host() {
       alert("房间号不正确，游戏未重新开始。");
       return;
     }
-    if (confirm("再次确认：棋子将回到起点，投骰代表、答题记录、排名和房间历史将清空。员工、题库、出场顺序和音频设置会保留。确定重新开始游戏？"))
+    if (confirm("再次确认：棋子将回到起点，员工名单、投骰代表、答题记录、排名和房间历史将清空。所有玩家需重新填写昵称和选择队伍。题库、出场顺序和音频设置会保留。确定重新开始游戏？"))
       void game.cmd("reset", { confirm: s.code });
   };
   const exportFile = async (kind: string, name: string) => {
@@ -555,7 +555,7 @@ export default function Host() {
         <section className="danger-zone host-restart-zone" aria-label="游戏重开设置">
           <div>
             <h3>重新开始本场游戏</h3>
-            <p>棋子回到起点，清空投骰代表、答题记录、排名和房间历史；保留员工、题库、出场顺序和音频设置。</p>
+            <p>棋子回到起点，清空员工名单和上一局记录。所有玩家需重新填写昵称和选择队伍。题库、出场顺序和音频设置会保留。</p>
           </div>
           <button className="danger" disabled={disabled} onClick={restartGame}>
             重新开始游戏

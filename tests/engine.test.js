@@ -604,7 +604,7 @@ test("empty question banks never fabricate questions; resets require room confir
   command(s, host, "reset", { confirm: s.code });
   assert.equal(s.status, "waiting");
   assert.equal(s.teams.east.position, 0);
-  assert.equal(Object.keys(s.players).length, 5);
+  assert.equal(Object.keys(s.players).length, 0);
   const used = toQuiz();
   command(used, host, "reset", { confirm: used.code }, NOW);
   assert.equal(publicState(used, host).questionUsage.length, 0);

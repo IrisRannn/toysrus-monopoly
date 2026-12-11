@@ -55,7 +55,7 @@ export async function request(
 }
 export function useGame(role: Role) {
   const [room] = useState(initialRoom),
-    [credential] = useState(() =>
+    [credential, setCredential] = useState(() =>
       localStorage.getItem(tokenKey(initialRoom(), role)),
     );
   const [state, setState] = useState<GameState | null>(null),
@@ -77,10 +77,21 @@ export function useGame(role: Role) {
       setError("");
     });
     s.on("disconnect", () => setConnected(false));
-    s.on("connect_error", (e) => setError(e.message));
+    const clearIdentity = () => {
+      if (localStorage.getItem(tokenKey(room, role)) === credential)
+        localStorage.removeItem(tokenKey(room, role));
+      setConnected(false);
+      setState(null);
+      setCredential(null);
+    };
+    s.on("connect_error", (e) => {
+      setError(e.message);
+      if (role === "player" && e.data?.status === 401) clearIdentity();
+    });
     s.on("session:revoked", () => {
       setError("身份已失效，请重新进入房间");
-      localStorage.removeItem(tokenKey(room, role));
+      if (role === "player") clearIdentity();
+      else localStorage.removeItem(tokenKey(room, role));
     });
     s.on("state:update", (next: GameState) => {
       setState((prev) => (prev && prev.version > next.version ? prev : next));
